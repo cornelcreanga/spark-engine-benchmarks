@@ -13,15 +13,15 @@ import java.security.MessageDigest;
 import java.util.*;
 
 public final class Generator {
-    public static final String GENERATOR_VERSION = "event-generator-v4";
+    /** Snapshot summary key holding the session indices generated through that batch. */
+    static final String INDICES_PROPERTY = "benchmark.generated-indices";
 
     private static String generatorVersion(Config c) {
-        return c.get("dataset.model", "legacy").equals("ocsf")
-                ? "ocsf-generator-v1-"
-                        + OcsfCatalog.VERSION
-                        + "-"
-                        + OcsfCatalog.INSTANCE.catalogSha256
-                : GENERATOR_VERSION;
+        return "ocsf-generator-v3-"
+                + OcsfCatalog.VERSION
+                + "-"
+                + OcsfCatalog.INSTANCE.catalogSha256
+                + (c.calibrated() ? "-calibrated-v1" : "");
     }
 
     public static void prepare(SparkSession spark, Config config) throws Exception {
@@ -72,14 +72,28 @@ public final class Generator {
         long bytes = ((Number) files.get(0)).longValue();
         double tolerance = config.decimal("dataset.sizeTolerance");
         long target = config.number("dataset.targetBytes");
-        boolean fixedRows = config.all().containsKey("dataset.rows");
+        boolean fixedSessions = config.all().containsKey("dataset.sessions");
         if (files.getLong(1) == 0
-                || (fixedRows
-                        ? files.getLong(2) != config.number("dataset.rows")
+                || (fixedSessions
+                        ? generatedIndices(spark, config, snapshot) != config.number("dataset.sessions")
                         : bytes < target * (1 - tolerance) || bytes > target * (1 + tolerance))) {
             throw new IllegalStateException(
                     "Existing input baseline is outside the requested size tolerance" + advice);
         }
+    }
+
+    /** Session indices generated through {@code snapshot}, from its snapshot summary; -1 if absent. */
+    public static long generatedIndices(SparkSession spark, Config c, long snapshot) {
+        List<Row> rows =
+                spark.sql(
+                                "SELECT summary['"
+                                        + INDICES_PROPERTY
+                                        + "'] FROM "
+                                        + c.table()
+                                        + ".snapshots WHERE snapshot_id = "
+                                        + snapshot)
+                        .collectAsList();
+        return rows.isEmpty() || rows.get(0).isNullAt(0) ? -1 : Long.parseLong(rows.get(0).getString(0));
     }
 
     public static String inputFingerprint(Config config) throws Exception {
@@ -88,33 +102,102 @@ public final class Generator {
                         + "\n"
                         + EventTable.schema(config).toDDL()
                         + "\n"
-                        + Json.encode(config.prefix("dataset."));
+                        // Resuming an interrupted generation does not change the input.
+                        + Json.encode(withoutResume(config.prefix("dataset.")));
         byte[] digest =
                 MessageDigest.getInstance("SHA-256")
                         .digest(contract.getBytes(StandardCharsets.UTF_8));
         return HexFormat.of().formatHex(digest);
     }
 
+    private static java.util.Map<String, String> withoutResume(java.util.Map<String, String> m) {
+        java.util.Map<String, String> copy = new java.util.TreeMap<>(m);
+        copy.remove("resume");
+        copy.remove("dataset.resume");
+        return copy;
+    }
+
     public static void generate(SparkSession spark, Config c) throws Exception {
         String table = c.table();
-        if (spark.catalog().tableExists(table)) {
-            throw new IllegalStateException(
-                    "Table already exists; generation never overwrites input: " + table);
-        }
-        org.apache.spark.api.java.function.MapPartitionsFunction<Long, Row> events =
-                c.get("dataset.model", "legacy").equals("ocsf") ? new OcsfEvents(c) : new Events(c);
-        spark.sql(
-                "CREATE NAMESPACE IF NOT EXISTS "
-                        + c.get("catalog.name")
-                        + "."
-                        + c.get("catalog.namespace"));
-        spark.sql(createTableSql(c));
         long target = c.number("dataset.targetBytes"), bytes = 0, rows = 0;
-        double tolerance = c.decimal("dataset.sizeTolerance"),
-                bytesPerRow = c.integer("dataset.payloadBytes") * 0.8;
         int batch = 0;
-        boolean fixedRows = c.all().containsKey("dataset.rows");
-        long requestedRows = fixedRows ? c.number("dataset.rows") : 0;
+        boolean resume = false;
+        if (spark.catalog().tableExists(table)) {
+            if (!c.flag("dataset.resume")) {
+                throw new IllegalStateException(
+                        "Table already exists; generation never overwrites input: " + table);
+            }
+            // Sessions are a pure function of their index, so appending the remaining index range
+            // to an interrupted, untagged table with the same fingerprint yields the same input.
+            String fingerprint =
+                    spark.sql("SHOW TBLPROPERTIES " + table + " ('benchmark.input.fingerprint')")
+                            .first()
+                            .getString(1);
+            if (!fingerprint.equals(inputFingerprint(c))) {
+                throw new IllegalStateException("Cannot resume: input fingerprint differs");
+            }
+            if (spark.sql("SELECT 1 FROM " + table + ".refs WHERE name='benchmark_input'")
+                            .count()
+                    > 0) {
+                throw new IllegalStateException("Cannot resume: generation already completed");
+            }
+            // Each batch records the session indices generated so far in its snapshot summary.
+            List<Row> last =
+                    spark.sql(
+                                    "SELECT summary['"
+                                            + INDICES_PROPERTY
+                                            + "'] FROM "
+                                            + table
+                                            + ".snapshots WHERE operation='append'"
+                                            + " ORDER BY committed_at DESC LIMIT 1")
+                            .collectAsList();
+            if (last.isEmpty() || last.get(0).isNullAt(0)) {
+                throw new IllegalStateException(
+                        "Cannot resume: no batch records its generated session indices");
+            }
+            rows = Long.parseLong(last.get(0).getString(0));
+            bytes =
+                    ((Number)
+                                    spark.sql(
+                                                    "SELECT coalesce(sum(file_size_in_bytes),0)"
+                                                            + " FROM "
+                                                            + table
+                                                            + ".files")
+                                            .first()
+                                            .get(0))
+                            .longValue();
+            batch =
+                    (int)
+                            spark.sql(
+                                            "SELECT 1 FROM "
+                                                    + table
+                                                    + ".snapshots WHERE operation='append'")
+                                    .count();
+            resume = true;
+            System.out.printf(
+                    Locale.ROOT,
+                    "GENERATION resume batch=%d rows=%d bytes=%d%n",
+                    batch,
+                    rows,
+                    bytes);
+        }
+        // Calibrated: one index is a process session emitting several linked rows.
+        CalibratedEvents events = new CalibratedEvents(c);
+        if (!resume) {
+            spark.sql(
+                    "CREATE NAMESPACE IF NOT EXISTS "
+                            + c.get("catalog.name")
+                            + "."
+                            + c.get("catalog.namespace"));
+            spark.sql(createTableSql(c));
+        }
+        // Per generated index: one index is a process session of several rows.
+        double tolerance = c.decimal("dataset.sizeTolerance"),
+                bytesPerRow = c.integer("dataset.payloadBytes") * 0.8 * events.rowsPerSession();
+        if (rows > 0) bytesPerRow = (double) bytes / rows;
+        // dataset.sessions fixes the number of generated sessions instead of the byte target.
+        boolean fixedRows = c.all().containsKey("dataset.sessions");
+        long requestedRows = fixedRows ? c.number("dataset.sessions") : 0;
         while (fixedRows ? rows < requestedRows : bytes < target * (1 - tolerance)) {
             if (batch >= c.integer("dataset.maxBatches")) {
                 throw new IllegalStateException(
@@ -157,6 +240,7 @@ public final class Generator {
                     .drop("_bucket")
                     .writeTo(table)
                     .option("distribution-mode", "none")
+                    .option("snapshot-property." + INDICES_PROPERTY, Long.toString(rows + count))
                     .append();
             rows += count;
             batch++;
@@ -206,31 +290,18 @@ public final class Generator {
                                 + table
                                 + ".files GROUP BY partition ORDER BY partition")
                 .show(
-                        c.integer("dataset.buckets")
-                                * (c.get("dataset.model", "legacy").equals("ocsf")
-                                        ? OcsfCatalog.INSTANCE.classes.length
-                                        : 7),
+                        c.integer("dataset.buckets") * c.integer("dataset.buckets"),
                         false);
-        if (c.get("dataset.model", "legacy").equals("ocsf")) {
+        {
             List<Map<String, Object>> distribution = new ArrayList<>();
             for (Row row :
                     spark.sql(
-                                    "SELECT partition.eventtype, sum(record_count), count(*),"
-                                            + " sum(file_size_in_bytes) FROM "
+                                    "SELECT eventtype, count(*) FROM "
                                             + table
-                                            + ".files GROUP BY partition.eventtype ORDER BY"
-                                            + " partition.eventtype")
+                                            + " GROUP BY eventtype ORDER BY eventtype")
                             .collectAsList()) {
-                distribution.add(
-                        Map.of(
-                                "eventtype",
-                                row.getString(0),
-                                "records",
-                                row.getLong(1),
-                                "files",
-                                row.getLong(2),
-                                "bytes",
-                                row.getLong(3)));
+                // Classes share bucket partitions, so files and bytes are per bucket only.
+                distribution.add(Map.of("eventtype", row.getString(0), "records", row.getLong(1)));
             }
             System.out.println("OCSF_INPUT_DISTRIBUTION " + Json.encode(distribution));
         }
@@ -242,9 +313,9 @@ public final class Generator {
                 + " ("
                 + EventTable.schema(config).toDDL()
                 + ") "
-                + "USING iceberg PARTITIONED BY (hours(eventtime), bucket("
-                + config.integer("dataset.buckets")
-                + ", cid), eventtype) "
+                + "USING iceberg PARTITIONED BY ("
+                + partitioning(config)
+                + ") "
                 + "TBLPROPERTIES ('format-version'='2', 'write.format.default'='parquet', "
                 + "'write.parquet.compression-codec'='zstd', 'write.target-file-size-bytes'='"
                 + config.number("dataset.fileBytes")
@@ -254,6 +325,12 @@ public final class Generator {
                 + "', 'benchmark.input.generator-version'='"
                 + generatorVersion(config)
                 + "', 'gc.enabled'='false')";
+    }
+
+    /** The OCSF classes hash into buckets alongside cid instead of one partition per class. */
+    static String partitioning(Config config) {
+        int buckets = config.integer("dataset.buckets");
+        return "hours(eventtime), bucket(" + buckets + ", cid), bucket(" + buckets + ", eventtype)";
     }
 
     public static long snapshot(SparkSession spark, Config c) {

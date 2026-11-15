@@ -2,6 +2,19 @@ plugins {
     id 'base'
 }
 
+// Optional private Maven repositories: gradle/local.gradle (gitignored) may define
+// ext.privateRepositories = { RepositoryHandler handler -> ... }. Maven Central otherwise.
+if (file('gradle/local.gradle').exists()) {
+    apply from: 'gradle/local.gradle'
+}
+def buildRepositories = { RepositoryHandler handler ->
+    if (rootProject.ext.has('privateRepositories')) {
+        rootProject.ext.privateRepositories(handler)
+    } else {
+        handler.mavenCentral()
+    }
+}
+
 ext {
     sparkVersion = findProperty('sparkVersion') ?: '4.0.2'
     compileSparkVersion = findProperty('compileSparkVersion') ?: sparkVersion
@@ -13,9 +26,7 @@ subprojects {
     apply plugin: 'java'
     group = 'dev.sparkbench'
     version = '0.1.0'
-    repositories {
-        mavenCentral()
-    }
+    buildRepositories(repositories)
     java {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -89,7 +100,7 @@ project(':spark-images') {
         classpath = project(':runner').sourceSets.main.runtimeClasspath
         mainClass = 'dev.sparkbench.runner.Main'
         workingDir = rootDir
-        args 'image', (rootProject.findProperty('config') ?: 'config/local.properties'),
+        args 'image', (rootProject.findProperty('config') ?: 'config/k8s/s3-compatible.properties'),
         (rootProject.findProperty('engine') ?: 'config/engines/oss.properties')
     }
 }
@@ -100,7 +111,15 @@ project(':infrastructure') {
         classpath = project(':runner').sourceSets.main.runtimeClasspath
         mainClass = 'dev.sparkbench.runner.Main'
         workingDir = rootDir
-        args 'provision', (rootProject.findProperty('config') ?: 'config/local.properties')
+        args 'provision', (rootProject.findProperty('config') ?: 'config/k8s/s3-compatible.properties')
+    }
+}
+
+// Local Spark tests talk to themselves over loopback; binding to the host's network address
+// breaks when the network (VPN, Wi-Fi) changes mid-test.
+allprojects {
+    tasks.withType(JavaExec).configureEach {
+        environment 'SPARK_LOCAL_IP', '127.0.0.1'
     }
 }
 
@@ -115,7 +134,7 @@ project(':dataset-generator') {
     tasks.register('verifyDataset', JavaExec) {
         dependsOn testClasses
         classpath = sourceSets.test.runtimeClasspath
-        mainClass = 'dev.sparkbench.dataset.EventsSelfTest'
+        mainClass = 'dev.sparkbench.dataset.IdentitiesSelfTest'
         workingDir = rootDir
     }
 }
@@ -134,7 +153,7 @@ project(':jobs') {
         classpath = sourceSets.test.runtimeClasspath
         mainClass = 'dev.sparkbench.jobs.EventTableIntegrationTest'
         workingDir = rootDir
-        maxHeapSize = '1g'
+        maxHeapSize = '3g'
         jvmArgs '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
                 '--add-opens=java.base/java.nio=ALL-UNNAMED'
     }
@@ -154,6 +173,16 @@ project(':dataset-generator') {
     }
 }
 tasks.named('verify') { dependsOn ':dataset-generator:verifyOcsf' }
+project(':dataset-generator') {
+    tasks.register('verifyCalibrated', JavaExec) {
+        dependsOn testClasses
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'dev.sparkbench.dataset.CalibratedEventsSelfTest'
+        workingDir = rootDir
+        maxHeapSize = '2g'
+    }
+}
+tasks.named('verify') { dependsOn ':dataset-generator:verifyCalibrated' }
 project(':jobs') {
     tasks.register('verifyOcsfTable', JavaExec) {
         dependsOn testClasses
@@ -166,3 +195,151 @@ project(':jobs') {
     }
 }
 tasks.named('verify') { dependsOn ':jobs:verifyOcsfTable' }
+
+// Gluten publishes its Velox bundle only as an Apache release tarball (linux/amd64), not to Maven.
+ext {
+    glutenVersion = '1.7.0'
+    glutenSha512 = [
+        '3.5': 'b48cb4dbb594301c83a91d46e03ae21eaeacb25d591e1c87d7d7446f0e727a721023a197815863bc9408734fbc29421bc83e16294c9924eccc4d097f9d7d01ab',
+        '4.0': '81e692a7d2a136cdf7ade33a6c54385239eb45c8c4fe75b3667bca223cb075bfad0aec98a345509ec5fb3846e012dc974316bbd1c931c033605606ff4cf3c563',
+    ]
+    // dlcdn serves only current releases; the archive keeps every release.
+    glutenMirrors = (findProperty('glutenMirror') ? [findProperty('glutenMirror')] : []) +
+            ['https://dlcdn.apache.org/gluten/', 'https://archive.apache.org/dist/gluten/']
+}
+
+['3.5', '4.0'].each { line ->
+    tasks.register("glutenJars${line.replace('.', '')}") {
+        description = "Downloads the checksum-verified Gluten ${glutenVersion} Velox bundle for Spark ${line}."
+        def name = "apache-gluten-${glutenVersion}-bin-spark-${line}"
+        def archive = layout.buildDirectory.file("downloads/${name}.tar.gz")
+        def out = layout.buildDirectory.dir("engine-jars/gluten-spark${line}")
+        inputs.property('sha512', glutenSha512[line])
+        outputs.dir(out)
+        doLast {
+            def file = archive.get().asFile
+            def sha512 = { File f ->
+                def digest = java.security.MessageDigest.getInstance('SHA-512')
+                f.eachByte(1 << 20) { bytes, n -> digest.update(bytes, 0, n) }
+                digest.digest().encodeHex().toString()
+            }
+            if (!file.isFile() || sha512(file) != glutenSha512[line]) {
+                file.parentFile.mkdirs()
+                def failures = []
+                for (mirror in glutenMirrors) {
+                    def url = "${mirror}${glutenVersion}/${name}.tar.gz"
+                    try {
+                        new URL(url).withInputStream { input -> file.withOutputStream { it << input } }
+                        if (sha512(file) == glutenSha512[line]) {
+                            failures.clear()
+                            break
+                        }
+                        failures << "${url}: SHA-512 mismatch"
+                    } catch (Exception e) {
+                        failures << "${url}: ${e.message}"
+                    }
+                }
+                if (failures) {
+                    file.delete()
+                    throw new GradleException("Gluten download failed (-PglutenMirror=URL/ overrides):\n" + failures.join('\n'))
+                }
+            }
+            project.delete(out)
+            project.copy {
+                from(tarTree(file)) {
+                    include '**/gluten-velox-bundle-*.jar'
+                    eachFile { it.path = it.name }
+                }
+                includeEmptyDirs = false
+                into out
+            }
+        }
+    }
+}
+
+// EMR on EC2: the shared job sources compiled against EMR's Spark line (Scala 2.12).
+ext {
+    emrSparkVersion = findProperty('emrSparkVersion') ?: '3.5.8'
+}
+
+project(':emr-jobs') {
+    // EMR's Spark 3.5 dependency tree may only be available from the local Maven repository.
+    repositories.clear()
+    repositories {
+        mavenLocal()
+    }
+    buildRepositories(repositories)
+    sourceSets.main.java.srcDirs = [
+        'src/main/java',
+        rootProject.file('core/src/main/java'),
+        rootProject.file('dataset-generator/src/main/java'),
+        rootProject.file('benchmarks/src/main/java'),
+        rootProject.file('results/src/main/java'),
+        rootProject.file('jobs/src/main/java'),
+    ]
+    // The OCSF catalog the generator reads at runtime.
+    sourceSets.main.resources.srcDirs = [rootProject.file('dataset-generator/src/main/resources')]
+    configurations {
+        emrOss { transitive = false }
+        emrComet { transitive = false }
+        emrGluten { transitive = false }
+    }
+    dependencies {
+        // Non-transitive: only the APIs the jobs reference; EMR supplies the runtime.
+        def api = { compileOnly(it) { transitive = false } }
+        ['spark-sql', 'spark-catalyst', 'spark-core', 'spark-sql-api', 'spark-common-utils',
+         'spark-unsafe'].each { api "org.apache.spark:${it}_2.12:${emrSparkVersion}" }
+        api 'org.scala-lang:scala-library:2.12.18'
+        api 'org.apache.hadoop:hadoop-client-api:3.3.4'
+        // ExecutorMemoryPlugin adds a log appender; EMR's Spark 3.5 ships Log4j 2.
+        api 'org.apache.logging.log4j:log4j-api:2.20.0'
+        api 'org.apache.logging.log4j:log4j-core:2.20.0'
+        ['jackson-databind', 'jackson-core', 'jackson-annotations'].each {
+            api "com.fasterxml.jackson.core:${it}:2.15.2"
+        }
+        // Compile against the oldest engine's Iceberg; each engine ships its own Iceberg runtime.
+        api 'org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.10.0'
+        // Engine jars shipped with each step; EMR's bundled Iceberg must stay disabled.
+        emrOss "org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:${icebergVersion}"
+        emrOss "org.apache.iceberg:iceberg-aws-bundle:${icebergVersion}"
+        emrComet "org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.11.0"
+        emrComet "org.apache.iceberg:iceberg-aws-bundle:1.11.0"
+        emrComet "org.apache.datafusion:comet-spark-spark3.5_2.12:1.1.0"
+        // Gluten 1.7.0 builds against Iceberg 1.10.0; its bundle comes from :glutenJars35.
+        emrGluten "org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.10.0"
+        emrGluten "org.apache.iceberg:iceberg-aws-bundle:1.10.0"
+    }
+    tasks.named('jar') {
+        archiveFileName = 'spark-bench-emr-jobs.jar'
+        manifest {
+            attributes 'Main-Class': 'dev.sparkbench.emr.jobs.EmrMain'
+        }
+    }
+    def ossJars = tasks.register('ossEngineJars', Sync) {
+        from configurations.emrOss
+        into layout.buildDirectory.dir('engine-jars/oss')
+    }
+    def cometJars = tasks.register('cometEngineJars', Sync) {
+        from configurations.emrComet
+        into layout.buildDirectory.dir('engine-jars/comet')
+    }
+    tasks.register('engineJars') {
+        dependsOn ossJars, cometJars
+    }
+    // Separate from engineJars: it downloads a 180 MB Apache release tarball.
+    tasks.register('glutenEngineJars', Sync) {
+        from configurations.emrGluten
+        from rootProject.tasks.named('glutenJars35')
+        into layout.buildDirectory.dir('engine-jars/gluten')
+    }
+}
+
+project(':emr-runner') {
+    apply plugin: 'application'
+    dependencies {
+        implementation project(':core')
+    }
+    application {
+        mainClass = 'dev.sparkbench.emr.runner.Main'
+    }
+}

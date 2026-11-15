@@ -150,7 +150,8 @@ public final class OcsfCatalog {
         int n = c.integer("dataset.ocsf.topLevelFields");
         if (n < 1 || n > rankedFields.size())
             throw new IllegalArgumentException("Invalid OCSF top-level field count");
-        return rankedFields.subList(0, n);
+        // Calibrated: promote the fields most populated under the profile, not by class coverage.
+        return CalibratedEvents.promoted(c, n);
     }
 
     public StructType schema(Config c) {
@@ -181,10 +182,29 @@ public final class OcsfCatalog {
         };
     }
 
+    public EventClass byName(String name) {
+        for (EventClass c : classes) if (c.name.equals(name)) return c;
+        throw new IllegalArgumentException("Unknown OCSF class: " + name);
+    }
+
     public static long hash(String text) {
         long h = 0xcbf29ce484222325L;
         for (int i = 0; i < text.length(); i++) {
             h ^= text.charAt(i);
+            h *= 0x100000001b3L;
+        }
+        return h;
+    }
+
+    /** {@link #hash} of {@code a.substring(0, aLength) + b}, without building the string. */
+    public static long hash(String a, int aLength, String b) {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < aLength; i++) {
+            h ^= a.charAt(i);
+            h *= 0x100000001b3L;
+        }
+        for (int i = 0; i < b.length(); i++) {
+            h ^= b.charAt(i);
             h *= 0x100000001b3L;
         }
         return h;

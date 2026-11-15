@@ -12,3 +12,11 @@ __pycache__/
 .DS_Store
 **/onehouse-values*.yaml
 **/onehouse-values*.yml
+
+# Customer telemetry statistics: never commit (public repository)
+/calibration/
+
+# Site-specific settings (cluster, buckets, catalog endpoints, private repositories)
+config/local/
+docs/local/
+gradle/local.gradle

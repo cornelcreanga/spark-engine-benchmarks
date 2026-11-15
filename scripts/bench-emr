@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# EMR on EC2 counterpart of scripts/bench; requires the AWS CLI with access to the cluster.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# Steps run for hours while the runner polls; idle sleep breaks AWS request signing on wake, and
+# the runner then cancels the step. Lid close cannot be prevented.
+if [[ $(uname -s) == Darwin && -z ${SPARKBENCH_CAFFEINATED:-} ]] && command -v caffeinate >/dev/null; then
+  export SPARKBENCH_CAFFEINATED=1
+  exec caffeinate -ims "$0" "$@"
+fi
+if [[ $# -lt 2 ]]; then
+  echo "Usage: scripts/bench-emr plan|prepare|generate|run|reset|validate CONFIG [ENGINE ...]" >&2
+  exit 2
+fi
+./gradlew ${GRADLE_OFFLINE:+--offline} :emr-runner:installDist :emr-jobs:jar
+exec emr/runner/build/install/emr-runner/bin/emr-runner "$@"

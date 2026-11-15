@@ -77,7 +77,9 @@ print(out)
     fake.chmod(0o755)
     config = tmp / "config.properties"
     config.write_text(
-        f'config.parent={root / "config/smoke.properties"}\nresults.directory={tmp / "results"}\n'
+        f'config.parent={root / "config/k8s/s3-compatible.properties"}\n'
+        f'config.includes={root / "config/smoke.properties"}\n'
+        f'results.directory={tmp / "results"}\n'
     )
     env = dict(
         os.environ,

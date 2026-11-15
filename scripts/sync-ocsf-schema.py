@@ -85,13 +85,6 @@ def main():
     with (ROOT/'config/ocsf-top-fields.csv').open('w') as f:
         w=csv.DictWriter(f,lineterminator='\n',fieldnames=['rank','path','column','sparkType','classCount']);w.writeheader()
         for i,item in enumerate(model['rankedFields'][:200],1):w.writerow(dict(rank=i,**item))
-    weights=['# Relative class frequencies for all concrete official classes (including deprecated/extensions).',
-             '# Zero disables a class; omitted classes use dataset.ocsf.defaultEventWeight (1).',
-             '# Process Activity is 10 times as likely as Script Activity.']
-    for c in model['classes']:
-        weights += ['# '+c['caption']+f" [{c['uid']}]"+(' (deprecated)' if c['deprecated'] else ''),
-                    'dataset.eventWeight.'+c['name'].replace('/','.')+'='+('10' if c['name']=='process_activity' else '1')]
-    (ROOT/'config/ocsf-event-weights.properties').write_text('\n'.join(weights)+'\n')
     print(json.dumps(provenance,indent=2));print('Catalog uncompressed bytes:',len(data))
 
 if __name__=='__main__':main()

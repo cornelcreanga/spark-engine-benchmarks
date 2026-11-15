@@ -1,0 +1,589 @@
+{
+ "profileVersion": 1,
+ "source": "public",
+ "description": "LANL 2015 (CC0) and DARPA OpTC (public domain) aggregates only.",
+ "sources": {
+  "lanl2015": "https://csr.lanl.gov/data/cyber1/",
+  "optc": "https://github.com/FiveDirections/OpTC-data"
+ },
+ "provenance": {
+  "platforms.win.eventMix": "measured: DARPA OpTC benign 19 Sep 2019, 50 hosts, 1 h; multicast heartbeat flows, process handle opens, per-message flows, and file reads excluded. dns_activity derived: LANL 2015 DNS lookups p50 / process starts p50 per computer-hour, times OpTC launches.",
+  "processes.vocabulary": "measured: OpTC top executable names, restricted to generic Windows system binaries; counts relative to OpTC launches.",
+  "processes.distinct_basenames,top*_share": "measured: LANL 2015 busiest hour (real users; OpTC's emulated users run only 84 executables).",
+  "processes.distinct_cmdlines,cmdline_len": "measured: OpTC process creates.",
+  "lifetime": "measured: OpTC create -> terminate by host and pid (1 ms resolution).",
+  "perMachineHour.process_launch": "measured: LANL 2015 process starts per computer-hour; only the p99/p50 ratio is used.",
+  "platforms.win.processTree": "measured: OpTC children per (host, ppid).",
+  "linkage": "measured: OpTC events per (host, pid, hour), heartbeat excluded. dns_request assumed (p50 1, p99 8): neither dataset links DNS lookups to processes.",
+  "dns": "measured: LANL 2015 distinct resolved names (internal hosts, single-label, so registered domains = names).",
+  "network": "measured: OpTC outbound TCP and UDP flow starts, protocol mix, top destination ports, and distinct destinations. Inbound and ICMP flows dropped: ports were not measured for them.",
+  "fileWrites": "measured: OpTC file creates and writes by extension.",
+  "logonTypes": "measured: LANL 2015 logon events (domain-controller heavy: mostly network and service).",
+  "platformMix": "measured: both datasets cover Windows hosts only."
+ },
+ "archetypes": [
+  {
+   "name": "public-windows",
+   "platformMix": {
+    "win": 1.0
+   },
+   "platforms": {
+    "win": {
+     "eventMix": {
+      "file_activity:3": 0.3757163320678458,
+      "module_activity:1": 0.24120361985460614,
+      "other:99": 0.1400332244627022,
+      "network_activity:1": 0.08915664112294178,
+      "file_activity:1": 0.05225357006990656,
+      "file_activity:4": 0.024602913943095526,
+      "file_activity:5": 0.018437237048828867,
+      "process_activity:4": 0.015639501581065002,
+      "win/registry_value_activity:3": 0.010988596747399626,
+      "network_activity:7": 0.01007046116490131,
+      "process_activity:1": 0.006953826315958227,
+      "process_activity:2": 0.00694776029512058,
+      "win/registry_value_activity:2": 0.0028960916627743033,
+      "scheduled_job_activity:6": 0.0015628669400997773,
+      "win/registry_value_activity:4": 0.0014701434787242984,
+      "dns_activity:1": 0.0012643320574469506,
+      "authentication:1": 0.0003331978588679592,
+      "scheduled_job_activity:2": 0.00021924332456071176,
+      "authentication:2": 0.0001702818706568374,
+      "scheduled_job_activity:1": 4.3762007471604524e-05,
+      "scheduled_job_activity:3": 3.639612502588891e-05
+     },
+     "processTree": {
+      "launches": 16049,
+      "parents": 5008,
+      "kids_p50": 1.0,
+      "kids_p90": 4.0,
+      "kids_p99": 61.93000000000029
+     }
+    }
+   },
+   "perMachineHour": {
+    "process_launch": {
+     "per_machine_p50": 22.0,
+     "per_machine_p90": 65.0,
+     "per_machine_p99": 378.0
+    }
+   },
+   "lifetime": {
+    "lifetime_ms_p50": 422.5,
+    "lifetime_ms_p90": 31534.0
+   },
+   "processes": {
+    "launches": 16049,
+    "distinct_basenames": 3268,
+    "distinct_cmdlines": 1133,
+    "cmdline_len_p50": 55.0,
+    "cmdline_len_p99": 252.0,
+    "top10_share": 0.9078877036546431,
+    "top100_share": 0.9928126575460798,
+    "top1000_share": 0.9991598777155342,
+    "vocabulary": [
+     [
+      "cmd.exe",
+      3817
+     ],
+     [
+      "conhost.exe",
+      3248
+     ],
+     [
+      "ping.exe",
+      2079
+     ],
+     [
+      "reg.exe",
+      1372
+     ],
+     [
+      "schtasks.exe",
+      336
+     ],
+     [
+      "taskhostw.exe",
+      330
+     ],
+     [
+      "svchost.exe",
+      318
+     ],
+     [
+      "taskkill.exe",
+      291
+     ],
+     [
+      "bcdedit.exe",
+      190
+     ],
+     [
+      "searchfilterhost.exe",
+      145
+     ],
+     [
+      "searchprotocolhost.exe",
+      144
+     ],
+     [
+      "sppsvc.exe",
+      143
+     ],
+     [
+      "mpcmdrun.exe",
+      110
+     ],
+     [
+      "backgroundtaskhost.exe",
+      103
+     ],
+     [
+      "sc.exe",
+      101
+     ],
+     [
+      "wscript.exe",
+      98
+     ],
+     [
+      "logonui.exe",
+      98
+     ],
+     [
+      "qwinsta.exe",
+      72
+     ],
+     [
+      "trustedinstaller.exe",
+      70
+     ],
+     [
+      "tiworker.exe",
+      70
+     ],
+     [
+      "findstr.exe",
+      65
+     ],
+     [
+      "tasklist.exe",
+      64
+     ],
+     [
+      "smartscreen.exe",
+      49
+     ],
+     [
+      "winlogon.exe",
+      49
+     ],
+     [
+      "fontdrvhost.exe",
+      49
+     ],
+     [
+      "csrss.exe",
+      49
+     ],
+     [
+      "dllhost.exe",
+      49
+     ],
+     [
+      "smss.exe",
+      49
+     ],
+     [
+      "dwm.exe",
+      49
+     ],
+     [
+      "sihost.exe",
+      49
+     ],
+     [
+      "userinit.exe",
+      49
+     ],
+     [
+      "explorer.exe",
+      49
+     ],
+     [
+      "runtimebroker.exe",
+      49
+     ],
+     [
+      "gpupdate.exe",
+      23
+     ],
+     [
+      "wermgr.exe",
+      16
+     ],
+     [
+      "usoclient.exe",
+      10
+     ],
+     [
+      "wmiprvse.exe",
+      4
+     ],
+     [
+      "compattelrunner.exe",
+      4
+     ],
+     [
+      "rundll32.exe",
+      2
+     ]
+    ]
+   },
+   "linkage": {
+    "dns_request": {
+     "events_per_process_p50": 1,
+     "events_per_process_p99": 8
+    },
+    "network_connection": {
+     "events_per_process_p50": 27.0,
+     "events_per_process_p99": 2659.2800000000007
+    },
+    "file_write": {
+     "events_per_process_p50": 8.0,
+     "events_per_process_p99": 2234.0
+    }
+   },
+   "dns": {
+    "distinct_domains": 13776,
+    "distinct_registered_domains": 13776
+   },
+   "network": [
+    {
+     "protocol": 6,
+     "connectiondirection": 0,
+     "connections": 141138,
+     "distinct_remote_ips": 83,
+     "distinct_remote_ports": 494,
+     "topRemotePorts": {
+      "443": 87356,
+      "80": 6356,
+      "58859": 3429,
+      "49629": 3196,
+      "50958": 2645,
+      "51577": 2058,
+      "52392": 1802,
+      "56047": 1662,
+      "62293": 1629,
+      "55488": 1602,
+      "52662": 1294,
+      "389": 1234,
+      "65459": 1204,
+      "50806": 1100,
+      "60951": 1007,
+      "62024": 862,
+      "49496": 854,
+      "55369": 829,
+      "53979": 767,
+      "57241": 764,
+      "50472": 737,
+      "65152": 683,
+      "58348": 674,
+      "60466": 613,
+      "135": 594,
+      "54856": 534,
+      "55608": 506,
+      "55929": 480,
+      "54540": 456,
+      "52344": 449,
+      "49317": 434,
+      "88": 415,
+      "49158": 405,
+      "49941": 370,
+      "55437": 356
+     }
+    },
+    {
+     "protocol": 17,
+     "connectiondirection": 0,
+     "connections": 13077,
+     "distinct_remote_ips": 148,
+     "distinct_remote_ports": 175,
+     "topRemotePorts": {
+      "53": 10427,
+      "5355": 776,
+      "389": 411,
+      "138": 399
+     }
+    }
+   ],
+   "fileWrites": {
+    "log": {
+     "writes": 75377,
+     "distinct_paths": 530
+    },
+    "new": {
+     "writes": 62011,
+     "distinct_paths": 4
+    },
+    "evtx": {
+     "writes": 31632,
+     "distinct_paths": 130
+    },
+    "tmp": {
+     "writes": 13719,
+     "distinct_paths": 4471
+    },
+    "pf": {
+     "writes": 10722,
+     "distinct_paths": 66
+    },
+    "js": {
+     "writes": 7061,
+     "distinct_paths": 1096
+    },
+    "etl": {
+     "writes": 5842,
+     "distinct_paths": 346
+    },
+    "xml": {
+     "writes": 5488,
+     "distinct_paths": 413
+    },
+    "pset": {
+     "writes": 4920,
+     "distinct_paths": 1858
+    },
+    "sqlite": {
+     "writes": 4900,
+     "distinct_paths": 1219
+    },
+    "sbstore": {
+     "writes": 4219,
+     "distinct_paths": 1852
+    },
+    "dat": {
+     "writes": 3763,
+     "distinct_paths": 487
+    },
+    "ini": {
+     "writes": 3413,
+     "distinct_paths": 451
+    },
+    "yml": {
+     "writes": 2967,
+     "distinct_paths": 1
+    },
+    "jpg": {
+     "writes": 2942,
+     "distinct_paths": 915
+    },
+    "aodl": {
+     "writes": 2906,
+     "distinct_paths": 82
+    },
+    "db": {
+     "writes": 2704,
+     "distinct_paths": 1159
+    },
+    "lnk": {
+     "writes": 2161,
+     "distinct_paths": 296
+    },
+    "sqm": {
+     "writes": 1970,
+     "distinct_paths": 24
+    },
+    "log1": {
+     "writes": 1829,
+     "distinct_paths": 241
+    },
+    "log2": {
+     "writes": 1638,
+     "distinct_paths": 104
+    },
+    "txt": {
+     "writes": 1408,
+     "distinct_paths": 566
+    },
+    "jfm": {
+     "writes": 1263,
+     "distinct_paths": 103
+    },
+    "bin": {
+     "writes": 1236,
+     "distinct_paths": 83
+    },
+    "rdf": {
+     "writes": 1187,
+     "distinct_paths": 315
+    },
+    "chk": {
+     "writes": 1157,
+     "distinct_paths": 105
+    },
+    "inf": {
+     "writes": 969,
+     "distinct_paths": 10
+    },
+    "pol": {
+     "writes": 801,
+     "distinct_paths": 8
+    },
+    "csv": {
+     "writes": 735,
+     "distinct_paths": 5
+    },
+    "edb": {
+     "writes": 615,
+     "distinct_paths": 47
+    },
+    "sys": {
+     "writes": 545,
+     "distinct_paths": 1
+    },
+    "metadata": {
+     "writes": 513,
+     "distinct_paths": 194
+    },
+    "json": {
+     "writes": 508,
+     "distinct_paths": 438
+    },
+    "lock": {
+     "writes": 458,
+     "distinct_paths": 251
+    },
+    "rslc": {
+     "writes": 432,
+     "distinct_paths": 148
+    },
+    "cmtx": {
+     "writes": 400,
+     "distinct_paths": 4
+    },
+    "little": {
+     "writes": 329,
+     "distinct_paths": 89
+    },
+    "guard": {
+     "writes": 316,
+     "distinct_paths": 205
+    },
+    "rbs": {
+     "writes": 287,
+     "distinct_paths": 6
+    },
+    "docx": {
+     "writes": 250,
+     "distinct_paths": 71
+    },
+    "jpeg": {
+     "writes": 231,
+     "distinct_paths": 75
+    },
+    "pptx": {
+     "writes": 217,
+     "distinct_paths": 105
+    },
+    "ps1": {
+     "writes": 203,
+     "distinct_paths": 2
+    },
+    "ftl": {
+     "writes": 196,
+     "distinct_paths": 3
+    },
+    "pdf": {
+     "writes": 190,
+     "distinct_paths": 55
+    },
+    "mozlz4": {
+     "writes": 173,
+     "distinct_paths": 163
+    },
+    "png": {
+     "writes": 172,
+     "distinct_paths": 49
+    },
+    "xlsx": {
+     "writes": 156,
+     "distinct_paths": 68
+    },
+    "files": {
+     "writes": 118,
+     "distinct_paths": 115
+    },
+    "jsonlz4": {
+     "writes": 115,
+     "distinct_paths": 100
+    },
+    "003": {
+     "writes": 108,
+     "distinct_paths": 1
+    },
+    "hit": {
+     "writes": 100,
+     "distinct_paths": 3
+    },
+    "exe": {
+     "writes": 94,
+     "distinct_paths": 92
+    },
+    "word": {
+     "writes": 85,
+     "distinct_paths": 31
+    },
+    "srd": {
+     "writes": 82,
+     "distinct_paths": 3
+    },
+    "0": {
+     "writes": 76,
+     "distinct_paths": 10
+    },
+    "py": {
+     "writes": 69,
+     "distinct_paths": 1
+    },
+    "sdb": {
+     "writes": 64,
+     "distinct_paths": 2
+    },
+    "map": {
+     "writes": 64,
+     "distinct_paths": 6
+    }
+   },
+   "logonTypes": {
+    "3": {
+     "logons": 413249843
+    },
+    "5": {
+     "logons": 48631786
+    },
+    "7": {
+     "logons": 2503376
+    },
+    "2": {
+     "logons": 1320415
+    },
+    "4": {
+     "logons": 1058634
+    },
+    "9": {
+     "logons": 911953
+    },
+    "8": {
+     "logons": 252624
+    },
+    "10": {
+     "logons": 87120
+    },
+    "11": {
+     "logons": 63886
+    }
+   }
+  }
+ ]
+}

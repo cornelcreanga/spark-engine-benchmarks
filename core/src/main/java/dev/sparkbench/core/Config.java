@@ -8,8 +8,19 @@ import java.util.*;
 public final class Config implements Serializable {
     private final TreeMap<String, String> values = new TreeMap<>();
 
+    /** Calibration profile path; its content is embedded under CALIBRATION_JSON when loaded. */
+    public static final String CALIBRATION = "dataset.calibration";
+
+    public static final String CALIBRATION_JSON = "dataset.calibration.json";
+
     public static Config load(Path path) throws IOException {
-        return load(path, new HashSet<>());
+        Config c = load(path, new HashSet<>());
+        // Embed the profile once on the workstation, so job.properties carries it to the driver.
+        if (c.values.containsKey(CALIBRATION) && !c.values.containsKey(CALIBRATION_JSON)) {
+            String json = Files.readString(Path.of(c.values.get(CALIBRATION)));
+            c.values.put(CALIBRATION_JSON, json.replaceAll("\\s*\\n\\s*", ""));
+        }
+        return c;
     }
 
     private static Config load(Path path, Set<Path> seen) throws IOException {
@@ -31,10 +42,16 @@ public final class Config implements Serializable {
             }
         }
         Config merged = c;
+        Path file = path;
         p.forEach(
                 (k, v) -> {
                     if (!k.equals("config.parent") && !k.equals("config.includes")) {
-                        merged.values.put(k.toString(), v.toString().trim());
+                        String value = v.toString().trim();
+                        // Profile paths resolve against the file that names them.
+                        if (k.equals(CALIBRATION) && !value.isEmpty()) {
+                            value = file.resolveSibling(value).normalize().toString();
+                        }
+                        merged.values.put(k.toString(), value);
                     }
                 });
         seen.remove(path);
@@ -53,6 +70,21 @@ public final class Config implements Serializable {
         copy.values.putAll(values);
         copy.values.put(key, value);
         return copy;
+    }
+
+    public static String sha256(String text) {
+        try {
+            return HexFormat.of()
+                    .formatHex(
+                            java.security.MessageDigest.getInstance("SHA-256")
+                                    .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public boolean calibrated() {
+        return values.containsKey(CALIBRATION_JSON);
     }
 
     public String get(String key) {
@@ -142,62 +174,47 @@ public final class Config implements Serializable {
         return weights;
     }
 
-    public boolean filesystemStorage() {
-        return get("storage.backend", "filesystem").equals("filesystem");
+    /** The runner deploys an Iceberg REST catalog in the benchmark namespace. */
+    public boolean inClusterCatalog() {
+        return get("catalog.service", "none").equals("rest-fixture");
     }
 
     public boolean validationEnabled() {
         return Boolean.parseBoolean(get("validation.enabled", "true"));
     }
 
+    /** Validates a deployable configuration: the workload plus storage and catalog. */
     public void validate() {
+        validateWorkload();
+        if (!Set.of("s3", "gcs").contains(get("storage.backend", ""))) {
+            throw new IllegalArgumentException("storage.backend must be s3 or gcs");
+        }
+        if (!Set.of("none", "rest-fixture").contains(get("catalog.service", "none"))) {
+            throw new IllegalArgumentException("catalog.service must be none or rest-fixture");
+        }
+        if (inClusterCatalog()) {
+            String scheme = java.net.URI.create(get("catalog.warehouse", "")).getScheme();
+            if (!(get("storage.backend").equals("gcs") ? "gs" : "s3").equals(scheme)) {
+                throw new IllegalArgumentException(
+                        "With catalog.service=rest-fixture, catalog.warehouse must be an s3:// or"
+                                + " gs:// location matching storage.backend");
+            }
+        } else if (!all().containsKey("catalog.uri")) {
+            throw new IllegalArgumentException(
+                    "Set catalog.uri (external REST catalog) or catalog.service=rest-fixture");
+        }
+    }
+
+    /**
+     * Validates the dataset, compaction, and resource contract only; local Spark tests configure
+     * their own catalog.
+     */
+    public void validateWorkload() {
         table();
-        if (!Set.of("s3", "filesystem").contains(get("storage.backend", "filesystem"))) {
-            throw new IllegalArgumentException("storage.backend must be s3 or filesystem");
-        }
-        if (filesystemStorage()) {
-            java.net.URI warehouse = java.net.URI.create(get("catalog.warehouse"));
-            Path mount = Path.of(get("filesystem.mountPath")).normalize();
-            if (!"file".equals(warehouse.getScheme())
-                    || !mount.isAbsolute()
-                    || !Path.of(warehouse).normalize().startsWith(mount)) {
-                throw new IllegalArgumentException(
-                        "Filesystem warehouse must be a file URI under filesystem.mountPath");
-            }
-            if (!get("filesystem.claim").matches("[a-z][a-z0-9-]{0,62}")) {
-                throw new IllegalArgumentException("Invalid filesystem.claim");
-            }
-            if (flag("validation.trino.enabled")) {
-                throw new IllegalArgumentException(
-                        "Filesystem mode currently supports the OSS validator only; disable Trino");
-            }
-        }
-        if (!Set.of("none", "warm").contains(get("benchmark.cacheMode", "none"))) {
-            throw new IllegalArgumentException("benchmark.cacheMode must be none or warm");
-        }
-        if (get("benchmark.cacheMode", "none").equals("warm")) {
-            double fraction = decimal("benchmark.warmCacheMinResidentFraction");
-            if (!filesystemStorage()
-                    || number("benchmark.warmCacheTimeoutSeconds") <= 0
-                    || !Double.isFinite(fraction)
-                    || fraction <= 0
-                    || fraction > 1) {
-                throw new IllegalArgumentException(
-                        "Warm-cache mode requires local filesystem, a timeout, and a residency"
-                                + " fraction in (0,1]");
-            }
-        }
-        if (flag("benchmark.discardOutputs") && (!filesystemStorage() || validationEnabled())) {
+        if (!calibrated()) {
             throw new IllegalArgumentException(
-                    "Discarding current-run outputs requires filesystem mode and disabled data"
-                            + " validation");
-        }
-        if (!Set.of("spark", "quanton").contains(get("engine.operator", "spark"))) {
-            throw new IllegalArgumentException("engine.operator must be spark or quanton");
-        }
-        if (get("engine.operator", "spark").equals("quanton") && !filesystemStorage()) {
-            throw new IllegalArgumentException(
-                    "Quanton currently requires a shared filesystem profile");
+                    "dataset.calibration must name a calibration profile (sessions are generated"
+                            + " from its statistics)");
         }
         if (!Set.of("sort", "binpack").contains(get("benchmark.compactionStrategy", "sort"))) {
             throw new IllegalArgumentException(
@@ -207,10 +224,9 @@ public final class Config implements Serializable {
             throw new IllegalArgumentException("validation.enabled must be true or false");
         }
         if (values.containsKey("image.icebergVersion")
-                && !(get("engine.operator", "spark").equals("quanton")
-                        && get("image.icebergVersion").equals("bundled"))
-                && !Set.of("1.11.0", "1.12.0").contains(get("image.icebergVersion"))) {
-            throw new IllegalArgumentException("Supported Iceberg runtimes: 1.11.0 and 1.12.0");
+                && !Set.of("1.10.0", "1.11.0", "1.12.0").contains(get("image.icebergVersion"))) {
+            throw new IllegalArgumentException(
+                    "Supported Iceberg runtimes: 1.10.0 (Gluten), 1.11.0, and 1.12.0");
         }
         if (values.containsKey("image.sparkLine")
                 && !get("spark.version").startsWith(get("image.sparkLine") + ".")) {
@@ -240,8 +256,8 @@ public final class Config implements Serializable {
         if (values.containsKey("dataset.minBatches") && number("dataset.minBatches") <= 0) {
             throw new IllegalArgumentException("dataset.minBatches must be positive");
         }
-        if (values.containsKey("dataset.rows") && number("dataset.rows") <= 0) {
-            throw new IllegalArgumentException("dataset.rows must be positive");
+        if (values.containsKey("dataset.sessions") && number("dataset.sessions") <= 0) {
+            throw new IllegalArgumentException("dataset.sessions must be positive");
         }
         if (!Set.of("true", "false").contains(get("dataset.includeAttributes", "true"))) {
             throw new IllegalArgumentException("dataset.includeAttributes must be true or false");
@@ -251,10 +267,6 @@ public final class Config implements Serializable {
         }
         if (integer("dataset.payloadBytes") < 512) {
             throw new IllegalArgumentException("payloadBytes must be >= 512");
-        }
-        double fraction = decimal("dataset.topLevelFraction");
-        if (!Double.isFinite(fraction) || fraction < 0.5 || fraction > 0.9) {
-            throw new IllegalArgumentException("topLevelFraction must be in [0.5, 0.9]");
         }
         double tolerance = decimal("dataset.sizeTolerance");
         if (!(tolerance > 0 && tolerance < 1)) {
@@ -270,27 +282,18 @@ public final class Config implements Serializable {
                                 .truncatedTo(java.time.temporal.ChronoUnit.HOURS))) {
             throw new IllegalArgumentException("dataset.hour must be an exact UTC hour");
         }
-        if (!Set.of("legacy", "ocsf").contains(get("dataset.model", "legacy"))) {
-            throw new IllegalArgumentException("dataset.model must be legacy or ocsf");
+        if (integer("dataset.ocsf.topLevelFields") <= 0) {
+            throw new IllegalArgumentException("Need OCSF fields");
         }
-        if (get("dataset.model", "legacy").equals("ocsf")) {
-            if (integer("dataset.ocsf.topLevelFields") <= 0)
-                throw new IllegalArgumentException("Need OCSF fields");
-            for (String key :
-                    List.of(
-                            "dataset.ocsf.optionalFieldProbability",
-                            "dataset.ocsf.recommendedFieldProbability")) {
-                double probability = decimal(key);
-                if (!Double.isFinite(probability) || probability < 0 || probability > 1)
-                    throw new IllegalArgumentException("Invalid " + key);
+        for (String key :
+                List.of(
+                        "dataset.ocsf.optionalFieldProbability",
+                        "dataset.ocsf.recommendedFieldProbability")) {
+            double probability = decimal(key);
+            if (!Double.isFinite(probability) || probability < 0 || probability > 1) {
+                throw new IllegalArgumentException("Invalid " + key);
             }
-            for (var entry : prefix("dataset.eventWeight.").entrySet()) {
-                double weight = Double.parseDouble(entry.getValue());
-                if (!Double.isFinite(weight) || weight < 0)
-                    throw new IllegalArgumentException(
-                            "Invalid OCSF event weight: " + entry.getKey());
-            }
-        } else weights("dataset.eventWeights", 7);
+        }
         if (values.containsKey("dataset.bucketWeights")) {
             weights("dataset.bucketWeights", integer("dataset.buckets"));
         }

@@ -11,7 +11,7 @@ public final class Main {
         if (args.length < 2) {
             throw new IllegalArgumentException(
                     "Usage:"
-                        + " plan|provision|image|prepare|generate|run|reset|validate|validate-trino|local-settings"
+                        + " plan|provision|image|prepare|generate|run|reset|validate|validate-trino"
                         + " CONFIG [ENGINE ...]");
         }
         Config base = Config.load(Path.of(args[1]));
@@ -27,43 +27,6 @@ public final class Main {
         if (engines.isEmpty()) {
             engines.add(control);
         }
-        if (args[0].equals("local-settings")) {
-            Map<String, Object> settings = new TreeMap<>();
-            for (String key :
-                    List.of(
-                            "k8s.context",
-                            "k8s.minikubeProfile",
-                            "k8s.namespace",
-                            "catalog.table",
-                            "results.directory",
-                            "dataset.targetBytes",
-                            "benchmark.repetitions",
-                            "local.minikube.cpus",
-                            "local.minikube.memoryMiB",
-                            "local.minikube.timeoutSeconds",
-                            "local.minFreeDiskGiB",
-                            "local.helm.version")) {
-                settings.put(key, base.get(key));
-            }
-            List<Map<String, String>> imageDefinitions = new ArrayList<>();
-            imageDefinitions.add(
-                    Map.of(
-                            "config",
-                            "config/engines/oss.properties",
-                            "image",
-                            control.get("engine.image")));
-            for (int index = 0; index < engines.size(); index++) {
-                Config engine = engines.get(index);
-                if (!engine.get("engine.operator", "spark").equals("quanton")
-                        && !engine.get("engine.image").equals(control.get("engine.image"))) {
-                    imageDefinitions.add(
-                            Map.of("config", args[index + 2], "image", engine.get("engine.image")));
-                }
-            }
-            settings.put("images", imageDefinitions);
-            System.out.println(Json.encode(settings));
-            return;
-        }
         if (args[0].equals("plan")) {
             Path dir = Path.of("build/plan");
             Files.createDirectories(dir);
@@ -76,7 +39,7 @@ public final class Main {
             System.out.println(
                     "Configuration valid. SparkApplications: "
                             + dir
-                            + "; infrastructure: build/infrastructure/local.json");
+                            + "; infrastructure: build/infrastructure/cluster.json");
             return;
         }
         if (args[0].equals("image")) {
@@ -114,7 +77,6 @@ public final class Main {
                     suite.job(control, "generate", "generate");
                 }
                 case "reset" -> suite.job(control, "reset", "reset");
-                case "cleanup-outputs" -> suite.job(control, "cleanup-outputs", "cleanup");
                 case "validate-trino" -> TrinoValidation.run(base, suite, "manual");
                 case "validate" -> suite.job(control, "validate", "validate");
                 case "run" -> suite.run(engines, control);

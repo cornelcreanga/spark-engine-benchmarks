@@ -7,46 +7,68 @@ public final class Json {
     private Json() {}
 
     public static String encode(Object value) {
+        StringBuilder out = new StringBuilder();
+        encode(value, out);
+        return out.toString();
+    }
+
+    /** Appends {@code value} to {@code out}; one buffer for the whole value (generator hot path). */
+    public static void encode(Object value, StringBuilder out) {
         if (value == null) {
-            return "null";
-        }
-        if (value instanceof Number || value instanceof Boolean) {
-            return value.toString();
-        }
-        if (value instanceof Map<?, ?> map) {
-            StringJoiner j = new StringJoiner(",", "{", "}");
-            map.forEach((k, v) -> j.add(encode(k.toString()) + ":" + encode(v)));
-            return j.toString();
-        }
-        if (value instanceof Iterable<?> list) {
-            StringJoiner j = new StringJoiner(",", "[", "]");
-            list.forEach(v -> j.add(encode(v)));
-            return j.toString();
-        }
-        if (value.getClass().isArray()) {
-            List<Object> a = new ArrayList<>();
-            for (int i = 0; i < Array.getLength(value); i++) {
-                a.add(Array.get(value, i));
+            out.append("null");
+        } else if (value instanceof Number || value instanceof Boolean) {
+            out.append(value);
+        } else if (value instanceof Map<?, ?> map) {
+            out.append('{');
+            boolean first = true;
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                if (!first) out.append(',');
+                first = false;
+                string(e.getKey().toString(), out);
+                out.append(':');
+                encode(e.getValue(), out);
             }
-            return encode(a);
+            out.append('}');
+        } else if (value instanceof Iterable<?> list) {
+            out.append('[');
+            boolean first = true;
+            for (Object v : list) {
+                if (!first) out.append(',');
+                first = false;
+                encode(v, out);
+            }
+            out.append(']');
+        } else if (value.getClass().isArray()) {
+            out.append('[');
+            for (int i = 0; i < Array.getLength(value); i++) {
+                if (i > 0) out.append(',');
+                encode(Array.get(value, i), out);
+            }
+            out.append(']');
+        } else {
+            string(value.toString(), out);
         }
-        StringBuilder s = new StringBuilder("\"");
-        for (char c : value.toString().toCharArray()) {
+    }
+
+    private static void string(String text, StringBuilder out) {
+        out.append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
             switch (c) {
-                case '"' -> s.append("\\\"");
-                case '\\' -> s.append("\\\\");
-                case '\n' -> s.append("\\n");
-                case '\r' -> s.append("\\r");
-                case '\t' -> s.append("\\t");
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
                 default -> {
                     if (c < 32) {
-                        s.append(String.format("\\u%04x", (int) c));
+                        out.append(String.format("\\u%04x", (int) c));
                     } else {
-                        s.append(c);
+                        out.append(c);
                     }
                 }
             }
         }
-        return s.append('"').toString();
+        out.append('"');
     }
 }

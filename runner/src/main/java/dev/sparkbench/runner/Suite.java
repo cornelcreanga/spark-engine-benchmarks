@@ -54,9 +54,6 @@ final class Suite {
     }
 
     void packages(Config c) throws Exception {
-        if (c.get("engine.operator", "spark").equals("quanton")) {
-            Quanton.prepare(c, this);
-        }
         packagePrefix(c, "benchmark.");
         packagePrefix(c, "engine.");
     }
@@ -115,12 +112,6 @@ final class Suite {
         apply(manifest);
         Exception failure = null;
         try {
-            if (c.get("engine.operator", "spark").equals("quanton")) {
-                Quanton.awaitApplication(c, name, this);
-            }
-            if (action.equals("compact") && c.get("benchmark.cacheMode", "none").equals("warm")) {
-                Files.writeString(dir.resolve("warmup.json"), NodeWarmup.run(c, name, this));
-            }
             long deadline = System.nanoTime() + c.number("spark.timeoutSeconds") * 1_000_000_000L;
             while (true) {
                 String state =
@@ -150,11 +141,6 @@ final class Suite {
             try {
                 String status = kubectl("get", "sparkapplication", name, "-o", "json");
                 Files.writeString(dir.resolve("status.json"), status);
-                if (c.get("engine.operator", "spark").equals("quanton")) {
-                    Files.writeString(
-                            dir.resolve("quanton-status.json"),
-                            kubectl("get", "quantonsparkapplication", name, "-o", "json"));
-                }
             } catch (Exception e) {
                 Files.writeString(dir.resolve("status-error.txt"), e.toString());
             }
@@ -237,16 +223,6 @@ final class Suite {
         if (failure != null) {
             if (!safeToRestore) {
                 try {
-                    if (c.get("engine.operator", "spark").equals("quanton")) {
-                        kubectl(
-                                "delete",
-                                "quantonsparkapplication",
-                                name,
-                                "--ignore-not-found=true",
-                                "--cascade=foreground",
-                                "--wait=true",
-                                "--timeout=120s");
-                    }
                     kubectl(
                             "delete",
                             "sparkapplication",

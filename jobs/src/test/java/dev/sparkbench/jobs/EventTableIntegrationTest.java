@@ -6,7 +6,7 @@ import dev.sparkbench.benchmarks.Compaction;
 import dev.sparkbench.benchmarks.TableValidation;
 import dev.sparkbench.core.Config;
 import dev.sparkbench.dataset.EventTable;
-import dev.sparkbench.dataset.Events;
+import dev.sparkbench.dataset.CalibratedEvents;
 import dev.sparkbench.dataset.Generator;
 
 import org.apache.spark.sql.Encoders;
@@ -21,7 +21,8 @@ public final class EventTableIntegrationTest {
     public static void main(String[] args) throws Exception {
         Path temporary = Files.createTempDirectory("sparkbench-table-test-");
         Config config =
-                Config.load(Path.of("config/smoke.properties"))
+                Config.load(Path.of("config/base.properties"))
+                        .overlay(Config.load(Path.of("config/smoke.properties")))
                         .overlay(Config.load(Path.of("config/engines/oss.properties")))
                         .with("dataset.buckets", "1")
                         .with("dataset.customers", "32")
@@ -49,10 +50,10 @@ public final class EventTableIntegrationTest {
             spark.sparkContext().setLogLevel("WARN");
             spark.sql("CREATE NAMESPACE IF NOT EXISTS bench.event_model_test");
             spark.sql(Generator.createTableSql(config));
-            Events events = new Events(config);
+            CalibratedEvents events = new CalibratedEvents(config);
             for (int batch = 0; batch < 3; batch++) {
                 spark.range(batch * 490L, (batch + 1) * 490L, 1, 2)
-                        .mapPartitions(events, Encoders.row(Events.SCHEMA))
+                        .mapPartitions(events, Encoders.row(EventTable.generationSchema(config)))
                         .repartition(2, col("_bucket"), col("eventtype"))
                         .sortWithinPartitions("_bucket", "eventtype")
                         .drop("_bucket")
@@ -65,14 +66,15 @@ public final class EventTableIntegrationTest {
                             + config.table()
                             + " CREATE TAG benchmark_input AS OF VERSION "
                             + baseline);
-            check(spark.table(config.table()).count() == 1470, "all typed rows written");
+            check(spark.table(config.table()).count() > 1470, "1470 sessions write their linked rows");
             check(
                     java.util.Arrays.equals(
-                            spark.table(config.table()).columns(), EventTable.SCHEMA.fieldNames()),
+                            spark.table(config.table()).columns(),
+                            EventTable.schema(config).fieldNames()),
                     "DDL and generated row schema agree");
             check(
-                    spark.sql("SELECT DISTINCT eventtype FROM " + config.table()).count() == 7,
-                    "all seven event types readable");
+                    spark.sql("SELECT DISTINCT eventtype FROM " + config.table()).count() >= 3,
+                    "the profile's class mix is readable");
             check(
                     spark.sql(
                                             "SELECT count(*) FROM "
@@ -94,11 +96,11 @@ public final class EventTableIntegrationTest {
             spark.sql(
                     "UPDATE "
                             + config.table()
-                            + " SET dns_duration_ms = dns_duration_ms + 1 WHERE eventtype ="
-                            + " 'dnsrequest'");
+                            + " SET activity_id = activity_id + 1 WHERE eventtype ="
+                            + " 'process_activity'");
             check(
                     !fingerprint.equals(Compaction.fingerprint(spark, config)),
-                    "new DNS columns are covered by the fingerprint");
+                    "promoted OCSF columns are covered by the fingerprint");
             try {
                 TableValidation.run(spark, config);
                 throw new AssertionError("validator accepted changed content");
@@ -156,16 +158,21 @@ public final class EventTableIntegrationTest {
                         "input mismatch reason");
             }
             Config simple =
-                    reusable.with("catalog.table", "SimpleEventName")
+                    reusable.with("catalog.table", "events_without_attributes")
                             .with("dataset.includeAttributes", "false")
-                            .with("dataset.rows", "201")
+                            .with("dataset.sessions", "201")
                             .with("dataset.calibrationRows", "77")
                             .with("dataset.maxBatchRows", "100");
             Generator.prepare(spark, simple);
-            check(spark.table(simple.table()).schema().length() == 29, "scalar-only table schema");
             check(
-                    spark.table(simple.table()).count() == 201,
-                    "fixed rows across final partial batch");
+                    spark.table(simple.table()).schema().length()
+                            == EventTable.schema(reusable).length() - 1,
+                    "table without the attributes map");
+            check(
+                    Generator.generatedIndices(
+                                    spark, simple, Generator.snapshot(spark, simple))
+                            == 201,
+                    "fixed sessions across final partial batch");
             Generator.prepare(spark, simple);
             Config incomplete = reusable.with("catalog.table", "incomplete_events");
             spark.sql(Generator.createTableSql(incomplete));
@@ -178,7 +185,7 @@ public final class EventTableIntegrationTest {
                         "incomplete input reason");
             }
             System.out.println(
-                    "Event table integration passed: typed schema, real compaction, full"
+                    "Event table integration passed: OCSF schema, real compaction, full"
                             + " statistics, corruption detection, restoration");
         } finally {
             try (var paths = Files.walk(temporary)) {

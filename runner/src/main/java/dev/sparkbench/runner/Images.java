@@ -6,6 +6,15 @@ import java.nio.file.*;
 import java.util.*;
 
 final class Images {
+    /** The pushed image name: optional {@code image.registry} (for example an ECR URI) + engine.image. */
+    static String reference(Config c) {
+        String registry = c.get("image.registry", "");
+        if (!registry.isEmpty() && !registry.matches("[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*/")) {
+            throw new IllegalArgumentException("image.registry must be a registry path ending in /");
+        }
+        return registry + c.get("engine.image");
+    }
+
     static Path prepare(Config c) throws Exception {
         Path dir = Path.of("build/images", c.get("engine.name"));
         Files.createDirectories(dir);
@@ -24,7 +33,14 @@ final class Images {
         }
         Files.createDirectories(extras);
         if (c.all().containsKey("image.extraJarsDir")) {
-            try (var jars = Files.list(Path.of(c.get("image.extraJarsDir")))) {
+            Path jarsDir = Path.of(c.get("image.extraJarsDir"));
+            if (!Files.isDirectory(jarsDir)) {
+                throw new IllegalArgumentException(
+                        "Missing image.extraJarsDir "
+                                + jarsDir
+                                + c.get("image.extraJarsHint", ""));
+            }
+            try (var jars = Files.list(jarsDir)) {
                 for (Path jar : jars.filter(p -> p.toString().endsWith(".jar")).toList()) {
                     Files.copy(jar, extras.resolve(jar.getFileName()));
                 }
@@ -34,16 +50,24 @@ final class Images {
         if (!base.matches("[a-zA-Z0-9_./:@-]+")) {
             throw new IllegalArgumentException("Invalid base image");
         }
+        String repository = c.get("image.mavenRepository", "https://repo.maven.apache.org/maven2/");
+        if (!repository.matches("https?://[A-Za-z0-9_./:-]+/")) {
+            throw new IllegalArgumentException("image.mavenRepository must be an http(s) URL ending in /");
+        }
         String version = c.get("image.icebergVersion"),
                 line = c.get("image.sparkLine"),
                 scala = c.get("image.scalaBinary");
         StringBuilder docker = new StringBuilder("FROM " + base + "\nUSER root\n");
-        for (String artifact :
-                List.of("iceberg-spark-runtime-" + line + "_" + scala, "iceberg-aws-bundle")) {
+        List<String> artifacts =
+                new ArrayList<>(
+                        List.of("iceberg-spark-runtime-" + line + "_" + scala, "iceberg-aws-bundle"));
+        if (c.get("storage.backend", "").equals("gcs")) {
+            artifacts.add("iceberg-gcp-bundle");
+        }
+        for (String artifact : artifacts) {
             String file = artifact + "-" + version + ".jar";
             docker.append(
-                            "ADD --chown=185:0"
-                                    + " https://repo.maven.apache.org/maven2/org/apache/iceberg/")
+                            "ADD --chown=185:0 " + repository + "org/apache/iceberg/")
                     .append(artifact)
                     .append('/')
                     .append(version)
@@ -61,7 +85,7 @@ final class Images {
                     throw new IllegalArgumentException(
                             "Expected group:artifact:version: " + coordinate);
                 }
-                docker.append("ADD --chown=185:0 https://repo.maven.apache.org/maven2/")
+                docker.append("ADD --chown=185:0 ").append(repository)
                         .append(parts[0].replace('.', '/'))
                         .append('/')
                         .append(parts[1])
@@ -94,32 +118,22 @@ final class Images {
     }
 
     static void build(Config c) throws Exception {
-        if (c.get("engine.operator", "spark").equals("quanton")) {
-            System.out.println("Quanton uses its operator-managed image; no local image is built.");
-            return;
+        String platform = c.get("image.platform", "");
+        if (!platform.isEmpty() && !platform.matches("linux/(amd64|arm64)")) {
+            throw new IllegalArgumentException("image.platform must be linux/amd64 or linux/arm64");
         }
         Path dir = prepare(c);
-        System.out.print(
-                Commands.run(
-                        List.of("docker", "build", "-t", c.get("engine.image"), dir.toString()),
-                        3600));
+        List<String> build = new ArrayList<>(List.of("docker", "build"));
+        if (!platform.isEmpty()) {
+            build.addAll(List.of("--platform", platform));
+        }
+        build.addAll(List.of("-t", reference(c), dir.toString()));
+        System.out.print(Commands.run(build, 3600));
         Files.writeString(
                 dir.resolve("image-inspect.json"),
-                Commands.run(List.of("docker", "image", "inspect", c.get("engine.image"))));
+                Commands.run(List.of("docker", "image", "inspect", reference(c))));
         if (c.flag("image.push")) {
-            System.out.print(Commands.run(List.of("docker", "push", c.get("engine.image")), 3600));
-        }
-        if (c.flag("image.loadMinikube")) {
-            System.out.print(
-                    Commands.run(
-                            List.of(
-                                    "minikube",
-                                    "-p",
-                                    c.get("k8s.minikubeProfile"),
-                                    "image",
-                                    "load",
-                                    c.get("engine.image")),
-                            1200));
+            System.out.print(Commands.run(List.of("docker", "push", reference(c)), 3600));
         }
     }
 }

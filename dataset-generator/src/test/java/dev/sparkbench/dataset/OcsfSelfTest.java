@@ -14,17 +14,19 @@ public final class OcsfSelfTest {
     }
 
     public static void main(String[] args) throws Exception {
-        Config c = Config.load(Path.of("config/ocsf.properties"));
-        c.validate();
+        Config c = Config.load(Path.of("config/base.properties"));
+        c.validateWorkload();
         OcsfCatalog cat = OcsfCatalog.INSTANCE;
         OcsfEvents events = new OcsfEvents(c);
         var schema = EventTable.generationSchema(c);
         check(cat.classes.length == 86, "all concrete OCSF classes");
         check(schema.length() == 207, "200 scalar + 5 benchmark + map + generation bucket");
-        check(
-                c.get("dataset.eventWeight.process_activity").equals("10"),
-                "weights include resolved");
-        check(!c.all().containsKey("config.includes"), "worker configs contain resolved weights");
+        check(c.calibrated(), "the workload contract names a calibration profile");
+        try {
+            Config.load(Path.of("config/smoke.properties")).validateWorkload();
+            throw new AssertionError("Workload without a calibration profile accepted");
+        } catch (IllegalArgumentException expected) {
+        }
         var serializer = ExpressionEncoder.apply(schema).createSerializer();
         int uid = schema.fieldIndex("class_uid"),
                 activity = schema.fieldIndex("activity_id"),
@@ -60,45 +62,17 @@ public final class OcsfSelfTest {
             }
         }
         check(maps > samples, "real overflow fields populated");
-        long process = 0, script = 0;
-        Set<Integer> observed = new HashSet<>();
-        for (int i = 0; i < 300000; i++) {
-            var cls = events.eventClass(i);
-            observed.add(cls.uid);
-            if (cls.name.equals("process_activity")) process++;
-            if (cls.name.equals("script_activity")) script++;
-        }
-        double ratio = (double) process / script;
-        check(ratio > 9.4 && ratio < 10.6, "10:1 class weight distribution: " + ratio);
-        check(observed.size() == 86, "every enabled class is sampled");
-        Config changed = c.with("dataset.eventWeight.process_activity", "11");
+        Config changed = c.with("dataset.seed", "43");
         check(
                 !Generator.inputFingerprint(c).equals(Generator.inputFingerprint(changed)),
-                "weights invalidate input fingerprint");
-        try {
-            new OcsfEvents(c.with("dataset.eventWeight.misspelled_class", "1"));
-            throw new AssertionError("Unknown weight accepted");
-        } catch (IllegalArgumentException expected) {
-        }
-        Config only = c.with("dataset.ocsf.defaultEventWeight", "0");
-        for (String key : c.prefix("dataset.eventWeight.").keySet())
-            only = only.with("dataset.eventWeight." + key, "0");
-        try {
-            new OcsfEvents(only);
-            throw new AssertionError("All-zero weights accepted");
-        } catch (IllegalArgumentException expected) {
-        }
-        OcsfEvents processOnly =
-                new OcsfEvents(only.with("dataset.eventWeight.process_activity", "1"));
-        for (int i = 0; i < 100; i++)
-            check(processOnly.eventClass(i).uid == 1007, "zero weight excludes other classes");
+                "dataset settings invalidate input fingerprint");
         Path temporary = Files.createTempDirectory("ocsf-effective-config-");
         try {
             Path file = temporary.resolve("job.properties");
             c.store(file);
             check(
-                    Config.load(file).get("dataset.eventWeight.script_activity").equals("1"),
-                    "standalone effective config reload");
+                    Config.load(file).get(Config.CALIBRATION_JSON).equals(c.get(Config.CALIBRATION_JSON)),
+                    "standalone effective config embeds the profile");
         } finally {
             try (var files = Files.walk(temporary)) {
                 for (Path f : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(f);
@@ -111,7 +85,6 @@ public final class OcsfSelfTest {
                         + seenTypes.size()
                         + " class/activity types, 200 promoted fields, "
                         + maps
-                        + " schema-backed map values; observed Process/Script ratio="
-                        + ratio);
+                        + " schema-backed map values");
     }
 }

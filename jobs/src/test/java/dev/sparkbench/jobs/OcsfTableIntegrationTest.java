@@ -3,6 +3,7 @@ package dev.sparkbench.jobs;
 import dev.sparkbench.core.Config;
 import dev.sparkbench.dataset.*;
 
+import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 
 import java.nio.file.*;
@@ -18,21 +19,20 @@ public final class OcsfTableIntegrationTest {
         Path temporary =
                 Files.createTempDirectory(Path.of("build"), "ocsf-integration-").toAbsolutePath();
         Config c =
-                Config.load(Path.of("config/ocsf.properties"))
+                Config.load(Path.of("config/base.properties"))
                         .overlay(Config.load(Path.of("config/engines/oss.properties")))
                         .with("catalog.namespace", "ocsf_test")
                         .with("catalog.table", "events")
                         .with(
                                 "catalog.warehouse",
                                 temporary.resolve("warehouse").toUri().toString())
-                        .with("filesystem.mountPath", temporary.toString())
                         .with("dataset.buckets", "1")
                         .with("dataset.customers", "32")
                         .with("dataset.partitions", "2")
-                        .with("dataset.rows", "4096")
+                        .with("dataset.sessions", "4096")
                         .with("dataset.calibrationRows", "1100")
                         .with("dataset.maxBatchRows", "1500");
-        c.validate();
+        c.validateWorkload();
         try (SparkSession spark =
                 SparkSession.builder()
                         .master("local[2]")
@@ -50,10 +50,21 @@ public final class OcsfTableIntegrationTest {
             spark.sparkContext().setLogLevel("WARN");
             Generator.prepare(spark, c);
             check(spark.table(c.table()).schema().length() == 206, "wide table column count");
-            check(spark.table(c.table()).count() == 4096, "exact row count");
             check(
-                    spark.sql("SELECT DISTINCT class_uid FROM " + c.table()).count() == 86,
-                    "all class UIDs written");
+                    Generator.generatedIndices(spark, c, Generator.snapshot(spark, c)) == 4096
+                            && spark.table(c.table()).count() > 4096,
+                    "exact session count, several rows per session");
+            check(
+                    spark.table(c.table() + ".partitions")
+                            .schema()
+                            .apply("partition")
+                            .dataType()
+                            .simpleString()
+                            .equals("struct<eventtime_hour:int,cid_bucket:int,eventtype_bucket:int>"),
+                    "hour, cid bucket, and eventtype bucket partitioning");
+            check(
+                    spark.sql("SELECT DISTINCT class_uid FROM " + c.table()).count() >= 3,
+                    "profile class mix written");
             var row =
                     spark.sql(
                                     "SELECT metadata__version, attributes FROM "
@@ -65,9 +76,48 @@ public final class OcsfTableIntegrationTest {
             long baseline = Generator.snapshot(spark, c);
             Generator.prepare(spark, c);
             check(Generator.snapshot(spark, c) == baseline, "reuse retains baseline snapshot");
+            // Calibrated sessions: linked rows through the real Iceberg write path.
+            Config calibrated =
+                    c.with("catalog.table", "calibrated_events")
+                            .with(
+                                    Config.CALIBRATION_JSON,
+                                    Files.readString(
+                                            Path.of(
+                                                    "dataset-generator/src/test/resources/"
+                                                            + "calibration/synthetic-profile.json")))
+                            .with("dataset.sessions", "2000");
+            calibrated.validateWorkload();
+            Generator.prepare(spark, calibrated);
+            long rows = spark.table(calibrated.table()).count();
+            check(rows > 2000, "sessions emit several rows: " + rows);
+            long unlinked =
+                    spark.sql(
+                                    "SELECT count(*) FROM "
+                                            + calibrated.table()
+                                            + " e LEFT ANTI JOIN (SELECT sid, process__pid pid"
+                                            + " FROM "
+                                            + calibrated.table()
+                                            + " WHERE eventtype = 'process_activity' AND activity_id = 1) l"
+                                            + " ON e.sid = l.sid AND e.actor__process__pid = l.pid"
+                                            + " WHERE e.eventtype NOT IN ('process_activity')")
+                            .first()
+                            .getLong(0);
+            check(unlinked == 0, "every caused event joins to its launch: " + unlinked);
+            check(
+                    Arrays.asList(spark.table(calibrated.table()).columns())
+                            .containsAll(List.of("process__cmd_line", "query__hostname", "dst_endpoint__port")),
+                    "calibrated fields are promoted columns");
+            Row bytes =
+                    spark.sql(
+                                    "SELECT sum(file_size_in_bytes), sum(record_count) FROM "
+                                            + calibrated.table()
+                                            + ".files")
+                            .first();
             System.out.println(
-                    "OCSF table integration passed: 206 columns, 4096 rows, 86 classes, map round"
-                            + " trip, baseline reuse");
+                    "CALIBRATED_BYTES_PER_ROW " + bytes.getLong(0) / (double) bytes.getLong(1));
+            System.out.println(
+                    "OCSF table integration passed: 206 columns, 4096 sessions, map round"
+                            + " trip, baseline reuse, calibrated linkage");
         } finally {
             try (var paths = Files.walk(temporary)) {
                 for (Path p : paths.sorted(Comparator.reverseOrder()).toList())
