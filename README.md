@@ -1,8 +1,40 @@
 # Spark engine benchmarks
 
-Benchmark Iceberg sort or bin-pack compaction using OSS Spark, Apache DataFusion Comet,
-Apache Gluten/Velox, or Quanton. The framework creates synthetic OCSF event data, retains
-an input snapshot, runs each engine against that snapshot, and saves timings and metrics.
+A framework for reproducible data-engine benchmarks, starting with Spark and its
+accelerated runtimes. The goal is to compare **performance, correctness, and
+interoperability** across a growing range of workloads using shared datasets and
+explicit configurations:
+
+- **Performance:** execution time, throughput, and resource consumption.
+- **Correctness:** for compaction and other workloads that change data, check for
+  lost, duplicated, or unexpectedly modified records, and verify that file and
+  table metadata agree with the stored data. For queries, compare results against
+  the expected output or a reference engine.
+- **Interoperability:** check that output remains usable by other engines. For
+  example, can Trino read files rewritten by Comet and return the same data, with
+  consistent Iceberg statistics and metadata?
+
+Timings alone do not establish correctness or compatibility. Each scenario should
+record which checks ran and their outcomes; skipped checks must remain explicit.
+The current compaction checks use row counts and aggregate fingerprints, file
+statistics checks, and an optional independent Trino read. These provide evidence
+within their coverage, rather than proof of compatibility with every reader or
+of exhaustive record-by-record equality. See [the dataset and validation
+contract](docs/dataset.md) for details. Validation runs outside the measured
+compaction interval and can be disabled for performance-focused runs.
+
+Today, the implemented workloads are **Iceberg sort and bin-pack compaction** with
+OSS Spark, Apache DataFusion Comet, Apache Gluten/Velox, and Quanton. The framework
+creates synthetic OCSF event data, retains an input snapshot, and runs each engine
+against the same input.
+
+The intended direction is to support additional engines and benchmark scenarios,
+including analytical queries, regex-heavy scans, change data capture (CDC), and
+streaming. These are future extensions, not currently implemented workloads; the
+[SELECT benchmark proposals](docs/select-benchmark-proposals.md) outline a first
+step. New scenarios should define their own input, correctness checks, and
+measurement boundaries while reusing the framework's configuration, deployment,
+and reporting capabilities where appropriate.
 
 Start with a **small smoke test**. Engine profiles pin different Spark/Iceberg versions
 for compatibility; do not assume every profile is a version-matched comparison.
