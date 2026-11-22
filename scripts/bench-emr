@@ -9,7 +9,7 @@ if [[ $(uname -s) == Darwin && -z ${SPARKBENCH_CAFFEINATED:-} ]] && command -v c
   exec caffeinate -ims "$0" "$@"
 fi
 if [[ $# -lt 2 ]]; then
-  echo "Usage: scripts/bench-emr plan|prepare|generate|run|reset|validate CONFIG [ENGINE ...]" >&2
+  echo "Usage: scripts/bench-emr plan|prepare|generate|run|reset|validate CONFIG [ENGINE ...] [--workload FILE] [--resources DIR] [--overrides FILE] [--strategy sort|binpack]" >&2
   exit 2
 fi
 ./gradlew ${GRADLE_OFFLINE:+--offline} :emr-runner:installDist :emr-jobs:jar

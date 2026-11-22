@@ -1,0 +1,65 @@
+# Read-only AWS NVMe admin statistics. nvme-cli lives in the container, not on the host.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: benchmark-nvme-probe
+  namespace: spark-bench
+data:
+  probe.py: |
+    #!/usr/bin/env python3
+    """Read-only AWS NVMe statistics emitted as one JSON record every 15 seconds."""
+    import glob
+    import json
+    import shutil
+    import subprocess
+    import time
+
+    while True:
+        devices, errors = [], []
+        for device in sorted(glob.glob('/host-dev/nvme*n1')):
+            try:
+                result = subprocess.run([shutil.which('nvme') or '/usr/sbin/nvme', 'amzn', 'stats', device, '-o', 'json'], capture_output=True, text=True, timeout=5)
+                if result.returncode:
+                    raise RuntimeError(result.stderr.strip() or result.stdout.strip())
+                devices.append(dict(device=device.rsplit('/', 1)[-1], stats=json.loads(result.stdout)))
+            except Exception as exc:
+                errors.append(dict(device=device.rsplit('/', 1)[-1], error=str(exc)))
+        print(json.dumps(dict(timestamp=time.time(), devices=devices, errors=errors)), flush=True)
+        time.sleep(15)
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: benchmark-nvme-metrics
+  namespace: spark-bench
+spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: "100%"}
+  selector:
+    matchLabels: {app: benchmark-nvme-metrics}
+  template:
+    metadata:
+      labels: {app: benchmark-nvme-metrics}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/os: linux}
+      containers:
+        - name: nvme
+          image: public.ecr.aws/amazonlinux/amazonlinux:2023
+          command: [/bin/sh, -c]
+          args:
+            - dnf install -y nvme-cli python3 > /tmp/install.log 2>&1 && exec python3 -u /scripts/probe.py
+          securityContext:
+            privileged: true
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: devices, mountPath: /host-dev, readOnly: true}
+            - {name: script, mountPath: /scripts, readOnly: true}
+      volumes:
+        - name: devices
+          hostPath: {path: /dev, type: Directory}
+        - name: script
+          configMap: {name: benchmark-nvme-probe}

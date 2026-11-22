@@ -1,0 +1,20 @@
+# First engine: Quanton. OSS/control is automatically retained for generating and restoring input.
+enabled_engines          = ["quanton"]
+instance_types           = ["m6i.2xlarge"]
+node_architecture        = "amd64"
+node_count               = 2
+capacity_type            = "ON_DEMAND"
+node_disk_gib            = 100
+node_disk_type           = "gp3"
+node_disk_iops           = 3000
+node_disk_throughput_mib = 125
+quanton_chart_version    = "2.0.7"
+quanton_ai_agent_enabled = false
+test_benchmark_properties = {
+  "spark.executor.instances" = "2"
+  "spark.executor.cores"     = "3"
+  "spark.executor.memory"    = "5g"
+  "spark.shufflePartitions"  = "48"
+}
+# To compare another engine on the same workers, add e.g. "comet" to enabled_engines.
+# Vendor image names/credentials remain in the external onehouse-values.yaml, never here.

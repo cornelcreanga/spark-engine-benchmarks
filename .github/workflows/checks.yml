@@ -1,0 +1,40 @@
+name: Offline checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - run: python3 scripts/checks/install-gitleaks.py
+      - run: scripts/verify --integration
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AWS_EC2_METADATA_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive infrastructure
+      - name: Validate and test mocked providers only
+        run: |
+          for module in infrastructure/eks infrastructure/eks-ebs-scratch; do
+            terraform -chdir="$module" init -backend=false -input=false
+            terraform -chdir="$module" validate
+            terraform -chdir="$module" test
+          done

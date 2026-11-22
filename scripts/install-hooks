@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+current=$(git config --local --get core.hooksPath || true)
+if [[ -n $current && $current != .githooks ]]; then
+  echo "An existing hooksPath is configured ($current); integrate .githooks/pre-commit into it." >&2
+  exit 1
+fi
+python3 scripts/checks/scan-secrets.py
+# Local checkout only; this does not change the user's global Git configuration.
+git config --local core.hooksPath .githooks
+echo 'Installed the staged-content secret check for this checkout.'

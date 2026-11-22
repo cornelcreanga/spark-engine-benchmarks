@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ $# -lt 2 ]]; then
-  echo "Usage: scripts/bench plan|provision|image|prepare|generate|run|reset|validate|validate-trino CONFIG [ENGINE ...]" >&2
+  echo "Usage: scripts/bench plan|provision|image|prepare|generate|run|reset|validate|validate-trino CONFIG [ENGINE ...] [--workload FILE] [--resources DIR] [--overrides FILE] [--strategy sort|binpack]" >&2
   exit 2
 fi
-./gradlew :runner:installDist :jobs:jar
+./gradlew :runner:installDist :jobs-spark40:jar :jobs-spark35:jar
 exec runner/build/install/runner/bin/runner "$@"

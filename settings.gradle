@@ -1,7 +1,8 @@
 rootProject.name = 'spark-engine-benchmarks'
-include 'core', 'dataset-generator', 'benchmarks', 'results', 'jobs', 'runner', 'spark-images', 'infrastructure'
+include 'core', 'dataset-generator', 'benchmarks', 'runner', 'jobs-spark35', 'jobs-spark40'
+project(':jobs-spark35').projectDir = file('jobs/spark35')
+project(':jobs-spark40').projectDir = file('jobs/spark40')
 
-// EMR on EC2 variant: Spark 3.5 / Scala 2.12 build of the shared jobs plus an EMR Steps runner.
 include 'emr-jobs', 'emr-runner'
 project(':emr-jobs').projectDir = file('emr/jobs')
 project(':emr-runner').projectDir = file('emr/runner')

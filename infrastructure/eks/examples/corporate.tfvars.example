@@ -1,0 +1,15 @@
+# Copy to infrastructure/eks/local/corporate.tfvars (gitignored).
+account_id                  = "444455556666"
+region                      = "eu-central-1"
+environment                 = "corporate"
+kubernetes_version          = "1.35"
+assume_role_arn             = "arn:aws:iam::444455556666:role/BenchmarkProvisioner"
+permissions_boundary_arn    = "arn:aws:iam::444455556666:policy/CorporateBoundary"
+admin_principal_arns        = ["arn:aws:iam::444455556666:role/BenchmarkProvisioner"]
+existing_vpc_id             = "vpc-REPLACE"
+existing_private_subnet_ids = ["subnet-REPLACE-A", "subnet-REPLACE-B"]
+# Private API needs connectivity from your workstation/CI through VPN or the corporate network.
+endpoint_public_access = false
+tags                   = { Owner = "replace-me", CostCenter = "replace-me" }
+# Optional existing KMS key, with an appropriate key policy:
+# bucket_kms_key_arn = "arn:aws:kms:eu-central-1:444455556666:key/REPLACE"

@@ -7,6 +7,16 @@ import java.util.*;
 
 public final class Config implements Serializable {
     private final TreeMap<String, String> values = new TreeMap<>();
+    // Explicit sizing assignments from site/local layers, excluding preset defaults.
+    private final TreeMap<String, String> resourceOverrides = new TreeMap<>();
+    private boolean forcedResources;
+
+    public static boolean resourceKey(String key) {
+        return key.matches(
+                        "spark\\.(driver\\.(cores|memory|memoryOverhead)|executor\\.(instances|cores|memory|memoryOverhead)|shufflePartitions)")
+                || key.matches(
+                        "spark\\.conf\\.spark\\.(memory\\.offHeap\\.(enabled|size)|quanton\\.executor\\.offHeapRatio|kubernetes\\.(driver|executor)\\.(request|limit)\\.cores|scheduler\\.(minRegisteredResourcesRatio|maxRegisteredResourcesWaitingTime))");
+    }
 
     /** Calibration profile path; its content is embedded under CALIBRATION_JSON when loaded. */
     public static final String CALIBRATION = "dataset.calibration";
@@ -41,6 +51,19 @@ public final class Config implements Serializable {
                 c = c.overlay(load(path.resolveSibling(include.trim()), seen));
             }
         }
+        if (p.containsKey("config.workload")) {
+            c = c.overlay(load(path.resolveSibling(p.getProperty("config.workload")), seen));
+        }
+        if (p.containsKey("config.resources")) {
+            TreeMap<String, String> explicit = new TreeMap<>(c.resourceOverrides);
+            Path common =
+                    path.resolveSibling(p.getProperty("config.resources"))
+                            .resolve("common.properties");
+            c = c.overlay(load(common, seen));
+            c.values.putAll(explicit);
+            c.resourceOverrides.clear();
+            c.resourceOverrides.putAll(explicit);
+        }
         Config merged = c;
         Path file = path;
         p.forEach(
@@ -48,10 +71,16 @@ public final class Config implements Serializable {
                     if (!k.equals("config.parent") && !k.equals("config.includes")) {
                         String value = v.toString().trim();
                         // Profile paths resolve against the file that names them.
-                        if (k.equals(CALIBRATION) && !value.isEmpty()) {
+                        if ((k.equals(CALIBRATION)
+                                        || k.equals("config.workload")
+                                        || k.equals("config.resources")
+                                        || k.equals("config.overrides"))
+                                && !value.isEmpty()) {
                             value = file.resolveSibling(value).normalize().toString();
                         }
                         merged.values.put(k.toString(), value);
+                        if (resourceKey(k.toString()))
+                            merged.resourceOverrides.put(k.toString(), value);
                     }
                 });
         seen.remove(path);
@@ -62,6 +91,9 @@ public final class Config implements Serializable {
         Config c = new Config();
         c.values.putAll(values);
         c.values.putAll(other.values);
+        c.resourceOverrides.putAll(resourceOverrides);
+        c.resourceOverrides.putAll(other.resourceOverrides);
+        c.forcedResources = forcedResources || other.forcedResources;
         return c;
     }
 
@@ -69,7 +101,48 @@ public final class Config implements Serializable {
         Config copy = new Config();
         copy.values.putAll(values);
         copy.values.put(key, value);
+        copy.resourceOverrides.putAll(resourceOverrides);
+        if (resourceKey(key)) copy.resourceOverrides.put(key, value);
+        copy.forcedResources = forcedResources;
         return copy;
+    }
+
+    /**
+     * Resolve runtime, preset and explicit sizing without allowing defaults to hide local choices.
+     */
+    public Config forEngine(Config engine) throws IOException {
+        Config result = overlay(engine);
+        String preset =
+                forcedResources
+                        ? get("config.resources")
+                        : engine.get(
+                                "config.resources",
+                                get("config.resources", "config/resources/default"));
+        Path directory = Path.of(preset);
+        Config allocation = load(directory.resolve("common.properties"));
+        Path specific = directory.resolve(engine.get("engine.name") + ".properties");
+        if (Files.isRegularFile(specific)) allocation = allocation.overlay(load(specific));
+        else if (Set.of("oss", "comet", "gluten", "quanton").contains(engine.get("engine.name"))) {
+            throw new IllegalArgumentException(
+                    "No resource allocation for " + engine.get("engine.name") + " in " + directory);
+        }
+        result = result.overlay(allocation);
+        result.values.put("config.resources", directory.toString());
+        result.values.putAll(engine.resourceOverrides);
+        result.values.putAll(resourceOverrides);
+        if (values.containsKey("config.overrides"))
+            result = result.overlay(load(Path.of(get("config.overrides"))));
+        return result;
+    }
+
+    public Config withResources(Path directory) {
+        Config c = with("config.resources", directory.toAbsolutePath().normalize().toString());
+        c.forcedResources = true;
+        return c;
+    }
+
+    public Config withWorkload(Path file) throws IOException {
+        return overlay(load(file));
     }
 
     public static String sha256(String text) {
@@ -77,7 +150,9 @@ public final class Config implements Serializable {
             return HexFormat.of()
                     .formatHex(
                             java.security.MessageDigest.getInstance("SHA-256")
-                                    .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                                    .digest(
+                                            text.getBytes(
+                                                    java.nio.charset.StandardCharsets.UTF_8)));
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
@@ -134,6 +209,10 @@ public final class Config implements Serializable {
         Files.createDirectories(path.toAbsolutePath().getParent());
         Properties p = new Properties();
         p.putAll(values);
+        // Job properties are flattened; the driver must not reopen workstation-only profiles.
+        p.remove("config.workload");
+        p.remove("config.resources");
+        p.remove("config.overrides");
         try (Writer out = Files.newBufferedWriter(path)) {
             p.store(out, "Spark benchmark effective configuration");
         }
@@ -189,6 +268,28 @@ public final class Config implements Serializable {
         if (!Set.of("s3", "gcs").contains(get("storage.backend", ""))) {
             throw new IllegalArgumentException("storage.backend must be s3 or gcs");
         }
+        if (!Set.of("spark", "quanton").contains(get("engine.operator", "spark"))) {
+            throw new IllegalArgumentException("engine.operator must be spark or quanton");
+        }
+        if (get("engine.operator", "spark").equals("quanton")) {
+            if (!get("storage.backend").equals("s3")
+                    || !(get("spark.version").startsWith("3.5.")
+                            || get("spark.version").startsWith("4.1."))) {
+                throw new IllegalArgumentException(
+                        "Quanton adapter requires S3 and a vendor Spark 3.5 or 4.1 runtime");
+            }
+            String platform = get("image.platform", "linux/amd64");
+            if (!platform.equals("linux/amd64")
+                    && !(platform.equals("linux/arm64") && flag("quanton.arm64RuntimeVerified"))) {
+                throw new IllegalArgumentException(
+                        "Verify the vendor image supports ARM64, then set"
+                                + " quanton.arm64RuntimeVerified=true");
+            }
+            if (Long.parseLong(get("quanton.submissionTimeoutSeconds", "300")) <= 0) {
+                throw new IllegalArgumentException(
+                        "quanton.submissionTimeoutSeconds must be positive");
+            }
+        }
         if (!Set.of("none", "rest-fixture").contains(get("catalog.service", "none"))) {
             throw new IllegalArgumentException("catalog.service must be none or rest-fixture");
         }
@@ -224,6 +325,8 @@ public final class Config implements Serializable {
             throw new IllegalArgumentException("validation.enabled must be true or false");
         }
         if (values.containsKey("image.icebergVersion")
+                && !(get("engine.operator", "spark").equals("quanton")
+                        && get("image.icebergVersion").equals("bundled"))
                 && !Set.of("1.10.0", "1.11.0", "1.12.0").contains(get("image.icebergVersion"))) {
             throw new IllegalArgumentException(
                     "Supported Iceberg runtimes: 1.10.0 (Gluten), 1.11.0, and 1.12.0");

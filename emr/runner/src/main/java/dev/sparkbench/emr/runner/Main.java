@@ -7,20 +7,23 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class Main {
-    static final String CONTROL = "config/emr/engines/oss.properties";
+    static final String CONTROL = "config/engines/emr/oss.properties";
 
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
             throw new IllegalArgumentException(
-                    "Usage: plan|prepare|generate|run|reset|validate CONFIG [ENGINE ...]");
+                    "Usage: plan|prepare|generate|run|reset|validate CONFIG [ENGINE ...]"
+                        + " [--workload FILE] [--resources DIR] [--overrides FILE] [--strategy"
+                        + " sort|binpack]");
         }
-        Config base = Config.load(Path.of(args[1]));
+        RunProfiles selection = RunProfiles.parse(args);
+        Config base = selection.site();
         base.validate();
-        Config control = base.overlay(Config.load(Path.of(CONTROL)));
+        Config control = base.forEngine(Config.load(Path.of(CONTROL)));
         control.validate();
         List<Config> engines = new ArrayList<>();
-        for (int i = 2; i < args.length; i++) {
-            Config c = base.overlay(Config.load(Path.of(args[i])));
+        for (Path profile : selection.engines()) {
+            Config c = base.forEngine(Config.load(profile));
             c.validate();
             engines.add(c);
         }

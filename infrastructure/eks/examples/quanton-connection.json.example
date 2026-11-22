@@ -1,0 +1,44 @@
+{
+  "account_id": "111122223333",
+  "region": "eu-central-1",
+  "environment": "personal",
+  "cluster_name": "spark-bench-personal",
+  "context": "arn:aws:eks:eu-central-1:111122223333:cluster/spark-bench-personal",
+  "registry": "111122223333.dkr.ecr.eu-central-1.amazonaws.com/",
+  "warehouse": "s3://example-benchmark-bucket/warehouse",
+  "namespace": "spark-bench",
+  "pod_role_arn": "arn:aws:iam::111122223333:role/spark-bench-personal-benchmark",
+  "image_platform": "linux/amd64",
+  "test_name": "quanton-small",
+  "compute": {
+    "instance_types": [
+      "m6i.2xlarge"
+    ],
+    "node_count": 2,
+    "disk_gib": 100,
+    "disk_type": "gp3",
+    "disk_iops": 3000,
+    "disk_throughput_mib": 125
+  },
+  "benchmark_properties": {
+    "benchmark.repetitions": "2",
+    "validation.enabled": "false",
+    "validation.trino.enabled": "false"
+  },
+  "enabled_engines": [
+    "oss",
+    "quanton"
+  ],
+  "quanton": {
+    "enabled": true,
+    "chart_version": "2.0.7",
+    "operator_namespace": "quanton-operator",
+    "ai_agent_enabled": false
+  },
+  "catalog": {
+    "backend": "glue",
+    "uri": "https://glue.eu-central-1.amazonaws.com/iceberg",
+    "warehouse": "111122223333",
+    "namespace": "spark_bench_personal"
+  }
+}

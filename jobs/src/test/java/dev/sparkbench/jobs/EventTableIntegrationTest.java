@@ -22,7 +22,7 @@ public final class EventTableIntegrationTest {
         Path temporary = Files.createTempDirectory("sparkbench-table-test-");
         Config config =
                 Config.load(Path.of("config/base.properties"))
-                        .overlay(Config.load(Path.of("config/smoke.properties")))
+                        .overlay(Config.load(Path.of("config/workloads/ocsf-64m-sort.properties")))
                         .overlay(Config.load(Path.of("config/engines/oss.properties")))
                         .with("dataset.buckets", "1")
                         .with("dataset.customers", "32")

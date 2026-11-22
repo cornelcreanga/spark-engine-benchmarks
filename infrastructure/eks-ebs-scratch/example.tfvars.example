@@ -1,0 +1,13 @@
+region       = "eu-central-1"
+account_id   = "111122223333"
+cluster_name = "spark-bench-example"
+nodes = {
+  "ip-10-0-0-10.eu-central-1.compute.internal" = {
+    instance_id = "i-0123456789abcdef0"
+    az          = "eu-central-1a"
+  }
+}
+disks_per_node = 2
+disk_gib       = 250
+iops           = 3000
+throughput_mib = 500

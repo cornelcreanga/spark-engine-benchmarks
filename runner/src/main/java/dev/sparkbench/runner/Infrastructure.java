@@ -9,17 +9,24 @@ import java.util.*;
 
 final class Infrastructure {
     static Map<String, Object> pvc(String name, String size, Config c) {
-        return resource(
-                "v1",
-                "PersistentVolumeClaim",
-                name,
-                c,
-                "spec",
-                map(
-                        "accessModes",
-                        List.of("ReadWriteOnce"),
-                        "resources",
-                        map("requests", map("storage", size))));
+        Map<String, Object> claim =
+                resource(
+                        "v1",
+                        "PersistentVolumeClaim",
+                        name,
+                        c,
+                        "spec",
+                        map(
+                                "accessModes",
+                                List.of("ReadWriteOnce"),
+                                "resources",
+                                map("requests", map("storage", size))));
+        if (c.all().containsKey("catalog.service.storageClass")) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> spec = (Map<String, Object>) claim.get("spec");
+            spec.put("storageClassName", c.get("catalog.service.storageClass"));
+        }
+        return claim;
     }
 
     static Path render(Config c) throws Exception {
@@ -112,9 +119,10 @@ final class Infrastructure {
                         env.add(
                                 map(
                                         "name",
-                                        "CATALOG_" + k.toUpperCase(Locale.ROOT)
-                                                .replace("-", "__")
-                                                .replace(".", "_"),
+                                        "CATALOG_"
+                                                + k.toUpperCase(Locale.ROOT)
+                                                        .replace("-", "__")
+                                                        .replace(".", "_"),
                                         "value",
                                         v)));
         if (c.get("storage.backend").equals("s3")) {
@@ -148,7 +156,8 @@ final class Infrastructure {
                         List.of(map("name", "db", "mountPath", "/var/lib/iceberg-rest")));
         if (c.all().containsKey("k8s.credentialsSecret")) {
             container.put(
-                    "envFrom", List.of(map("secretRef", map("name", c.get("k8s.credentialsSecret")))));
+                    "envFrom",
+                    List.of(map("secretRef", map("name", c.get("k8s.credentialsSecret")))));
         }
         Map<String, Object> labels = map("app", CATALOG_SERVICE);
         Map<String, Object> pod =
@@ -161,7 +170,12 @@ final class Infrastructure {
                         "containers",
                         List.of(container),
                         "volumes",
-                        List.of(map("name", "db", "persistentVolumeClaim", map("claimName", claim))));
+                        List.of(
+                                map(
+                                        "name",
+                                        "db",
+                                        "persistentVolumeClaim",
+                                        map("claimName", claim))));
         if (c.all().containsKey("catalog.service.nodeSelector")) {
             String[] kv = c.get("catalog.service.nodeSelector").split("=", 2);
             pod.put("nodeSelector", map(kv[0], kv[1]));

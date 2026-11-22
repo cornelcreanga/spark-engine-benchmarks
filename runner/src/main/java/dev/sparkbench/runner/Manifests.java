@@ -44,13 +44,18 @@ final class Manifests {
     /** The REST catalog endpoint: the in-cluster service, or an external catalog.uri. */
     static String catalogUri(Config c) {
         return c.inClusterCatalog()
-                ? "http://" + CATALOG_SERVICE + "." + c.get("k8s.namespace") + ".svc:" + CATALOG_PORT
+                ? "http://"
+                        + CATALOG_SERVICE
+                        + "."
+                        + c.get("k8s.namespace")
+                        + ".svc:"
+                        + CATALOG_PORT
                 : c.get("catalog.uri");
     }
 
     /**
-     * Iceberg FileIO catalog properties for the object store, without a prefix; Spark gets them
-     * as spark.sql.catalog.NAME.*, the in-cluster catalog as CATALOG_* environment variables.
+     * Iceberg FileIO catalog properties for the object store, without a prefix; Spark gets them as
+     * spark.sql.catalog.NAME.*, the in-cluster catalog as CATALOG_* environment variables.
      */
     static Map<String, String> fileIo(Config c, String prefix) {
         Map<String, String> p = new TreeMap<>();
@@ -67,7 +72,8 @@ final class Manifests {
             p.put(prefix + "s3.endpoint", c.get("s3.endpoint"));
         }
         if (c.flag("s3.pathStyleAccess")
-                || (c.all().containsKey("s3.endpoint") && !c.all().containsKey("s3.pathStyleAccess"))) {
+                || (c.all().containsKey("s3.endpoint")
+                        && !c.all().containsKey("s3.pathStyleAccess"))) {
             p.put(prefix + "s3.path-style-access", "true");
         }
         p.put(prefix + "client.region", c.get("s3.region"));
@@ -80,19 +86,27 @@ final class Manifests {
         return p;
     }
 
-    static Map<String, Object> spark(Config c, String name, String action) {
+    static Map<String, Object> spark(Config c, String name, String action) throws Exception {
         String catalog = "spark.sql.catalog." + c.get("catalog.name");
         Map<String, String> conf = new TreeMap<>();
         conf.put(
                 "spark.sql.extensions",
                 "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions");
         conf.put(catalog, "org.apache.iceberg.spark.SparkCatalog");
-        conf.put(catalog + ".type", "rest");
-        conf.put(catalog + ".uri", catalogUri(c));
+        if (c.all().containsKey("catalog.impl")) {
+            conf.put(catalog + ".catalog-impl", c.get("catalog.impl"));
+        } else {
+            conf.put(catalog + ".type", "rest");
+            conf.put(catalog + ".uri", catalogUri(c));
+        }
         conf.put(catalog + ".warehouse", c.get("catalog.warehouse"));
         conf.putAll(fileIo(c, catalog + "."));
         // Extra REST client properties, e.g. SigV4 signing for AWS Glue's Iceberg REST endpoint.
         c.prefix("catalog.property.").forEach((k, v) -> conf.put(catalog + "." + k, v));
+        // Engines may use a native FileIO that rejects inherited transport settings.
+        for (String key : c.get("catalog.omitProperties", "").split(",")) {
+            if (!key.isBlank()) conf.remove(catalog + "." + key.trim());
+        }
         if (polaris(c)) {
             // Polaris OAuth client credentials; the credential itself reaches the driver only
             // through the Secret-backed environment variable (see jobs Main).
@@ -135,6 +149,11 @@ final class Manifests {
                         c.get("spark.executor.memory"),
                         "memoryOverhead",
                         c.get("spark.executor.memoryOverhead"));
+        // Keep task concurrency distinct from the Kubernetes CPU reservation.
+        // Set both the operator field and SparkConf so the pod mutator agrees.
+        if (conf.containsKey("spark.kubernetes.executor.request.cores")) {
+            executor.put("coreRequest", conf.get("spark.kubernetes.executor.request.cores"));
+        }
         if (polaris(c)) {
             driver.put(
                     "env",
@@ -149,7 +168,9 @@ final class Manifests {
                                                     "name",
                                                     c.get("polaris.credentialSecret"),
                                                     "key",
-                                                    c.get("polaris.credentialSecretKey", "credential"))))));
+                                                    c.get(
+                                                            "polaris.credentialSecretKey",
+                                                            "credential"))))));
         }
         if (c.all().containsKey("k8s.credentialsSecret")) {
             Object from = List.of(map("secretRef", map("name", c.get("k8s.credentialsSecret"))));
@@ -184,6 +205,19 @@ final class Manifests {
                         driver,
                         "executor",
                         executor);
+        if (Quanton.enabled(c)) {
+            spec.put(
+                    "image", c.get("engine.image")); // Required by validation; operator selects the
+            // licensed image.
+            spec.put("mainApplicationFile", Quanton.jobUri(c).replaceFirst("^s3://", "s3a://"));
+            return resource(
+                    "quantonsparkoperator.onehouse.ai/v1beta2",
+                    "QuantonSparkApplication",
+                    name,
+                    c,
+                    "spec",
+                    map("sparkApplicationSpec", spec));
+        }
         return resource("sparkoperator.k8s.io/v1beta2", "SparkApplication", name, c, "spec", spec);
     }
 

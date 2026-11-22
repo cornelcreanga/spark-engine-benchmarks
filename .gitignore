@@ -20,3 +20,29 @@ __pycache__/
 config/local/
 docs/local/
 gradle/local.gradle
+
+# Terraform local state, plans and account-specific settings
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+infrastructure/eks/local/
+**/terraform.tfstate.d/
+infrastructure/eks/backend_override.tf
+
+# Credentials, certificates and local tool configuration
+.aws/
+.ssh/
+.kube/
+.docker/
+.netrc
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Keep credentials/examples distinct; example files must contain placeholders only.
+!.env.example

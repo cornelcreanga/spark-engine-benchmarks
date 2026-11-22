@@ -1,0 +1,16 @@
+# Reusable test settings, independent of AWS account/region/network.
+instance_types           = ["m6i.2xlarge"]
+node_architecture        = "amd64"
+node_count               = 2
+capacity_type            = "ON_DEMAND"
+node_disk_gib            = 100
+node_disk_type           = "gp3"
+node_disk_iops           = 3000
+node_disk_throughput_mib = 125
+test_benchmark_properties = {
+  "spark.executor.instances" = "2"
+  "spark.executor.cores"     = "3"
+  "spark.executor.memory"    = "5g"
+  "spark.shufflePartitions"  = "48"
+}
+# Engine profiles can override memory settings; check the resulting job properties.

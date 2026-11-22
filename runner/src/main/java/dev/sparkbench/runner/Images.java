@@ -6,20 +6,32 @@ import java.nio.file.*;
 import java.util.*;
 
 final class Images {
-    /** The pushed image name: optional {@code image.registry} (for example an ECR URI) + engine.image. */
+    /**
+     * The pushed image name: optional {@code image.registry} (for example an ECR URI) +
+     * engine.image.
+     */
     static String reference(Config c) {
+        if (Quanton.enabled(c) && !c.flag("image.useRegistry")) return c.get("engine.image");
         String registry = c.get("image.registry", "");
         if (!registry.isEmpty() && !registry.matches("[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*/")) {
-            throw new IllegalArgumentException("image.registry must be a registry path ending in /");
+            throw new IllegalArgumentException(
+                    "image.registry must be a registry path ending in /");
         }
         return registry + c.get("engine.image");
     }
 
     static Path prepare(Config c) throws Exception {
+        if (Quanton.enabled(c))
+            throw new IllegalArgumentException(
+                    "Quanton uses the vendor-managed image; build the OSS control image and"
+                            + " bootstrap its operator instead");
         Path dir = Path.of("build/images", c.get("engine.name"));
         Files.createDirectories(dir);
         Files.copy(
-                Path.of("jobs/build/libs/spark-bench-jobs.jar"),
+                Path.of(
+                        c.get(
+                                "image.jobsJar",
+                                "jobs/spark40/build/libs/spark-bench-jobs-spark40.jar")),
                 dir.resolve("spark-bench-jobs.jar"),
                 StandardCopyOption.REPLACE_EXISTING);
         // Isolate copied assets from the Dockerfile so custom snippets have a stable build context.
@@ -36,9 +48,7 @@ final class Images {
             Path jarsDir = Path.of(c.get("image.extraJarsDir"));
             if (!Files.isDirectory(jarsDir)) {
                 throw new IllegalArgumentException(
-                        "Missing image.extraJarsDir "
-                                + jarsDir
-                                + c.get("image.extraJarsHint", ""));
+                        "Missing image.extraJarsDir " + jarsDir + c.get("image.extraJarsHint", ""));
             }
             try (var jars = Files.list(jarsDir)) {
                 for (Path jar : jars.filter(p -> p.toString().endsWith(".jar")).toList()) {
@@ -52,7 +62,8 @@ final class Images {
         }
         String repository = c.get("image.mavenRepository", "https://repo.maven.apache.org/maven2/");
         if (!repository.matches("https?://[A-Za-z0-9_./:-]+/")) {
-            throw new IllegalArgumentException("image.mavenRepository must be an http(s) URL ending in /");
+            throw new IllegalArgumentException(
+                    "image.mavenRepository must be an http(s) URL ending in /");
         }
         String version = c.get("image.icebergVersion"),
                 line = c.get("image.sparkLine"),
@@ -60,14 +71,15 @@ final class Images {
         StringBuilder docker = new StringBuilder("FROM " + base + "\nUSER root\n");
         List<String> artifacts =
                 new ArrayList<>(
-                        List.of("iceberg-spark-runtime-" + line + "_" + scala, "iceberg-aws-bundle"));
+                        List.of(
+                                "iceberg-spark-runtime-" + line + "_" + scala,
+                                "iceberg-aws-bundle"));
         if (c.get("storage.backend", "").equals("gcs")) {
             artifacts.add("iceberg-gcp-bundle");
         }
         for (String artifact : artifacts) {
             String file = artifact + "-" + version + ".jar";
-            docker.append(
-                            "ADD --chown=185:0 " + repository + "org/apache/iceberg/")
+            docker.append("ADD --chown=185:0 " + repository + "org/apache/iceberg/")
                     .append(artifact)
                     .append('/')
                     .append(version)
@@ -85,7 +97,8 @@ final class Images {
                     throw new IllegalArgumentException(
                             "Expected group:artifact:version: " + coordinate);
                 }
-                docker.append("ADD --chown=185:0 ").append(repository)
+                docker.append("ADD --chown=185:0 ")
+                        .append(repository)
                         .append(parts[0].replace('.', '/'))
                         .append('/')
                         .append(parts[1])
@@ -107,8 +120,10 @@ final class Images {
                 .forEach((k, v) -> defaults.append(k).append(' ').append(v).append('\n'));
         Files.writeString(dir.resolve("spark-defaults.conf"), defaults);
         docker.append(
-                "COPY --chown=185:0 spark-defaults.conf /opt/spark/conf/spark-defaults.conf\n"
-                        + "RUN mkdir -p /tmp/spark-events && chmod 1777 /tmp/spark-events\n");
+                "COPY --chown=185:0 spark-defaults.conf /opt/spark/conf/spark-defaults.conf\n");
+        if (Boolean.parseBoolean(c.get("image.prepareEventLogDirectory", "true"))) {
+            docker.append("RUN mkdir -p /tmp/spark-events && chmod 1777 /tmp/spark-events\n");
+        }
         if (c.all().containsKey("image.extraDockerfile")) {
             docker.append(Files.readString(Path.of(c.get("image.extraDockerfile")))).append('\n');
         }

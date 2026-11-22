@@ -75,14 +75,17 @@ public final class Generator {
         boolean fixedSessions = config.all().containsKey("dataset.sessions");
         if (files.getLong(1) == 0
                 || (fixedSessions
-                        ? generatedIndices(spark, config, snapshot) != config.number("dataset.sessions")
+                        ? generatedIndices(spark, config, snapshot)
+                                != config.number("dataset.sessions")
                         : bytes < target * (1 - tolerance) || bytes > target * (1 + tolerance))) {
             throw new IllegalStateException(
                     "Existing input baseline is outside the requested size tolerance" + advice);
         }
     }
 
-    /** Session indices generated through {@code snapshot}, from its snapshot summary; -1 if absent. */
+    /**
+     * Session indices generated through {@code snapshot}, from its snapshot summary; -1 if absent.
+     */
     public static long generatedIndices(SparkSession spark, Config c, long snapshot) {
         List<Row> rows =
                 spark.sql(
@@ -93,7 +96,9 @@ public final class Generator {
                                         + ".snapshots WHERE snapshot_id = "
                                         + snapshot)
                         .collectAsList();
-        return rows.isEmpty() || rows.get(0).isNullAt(0) ? -1 : Long.parseLong(rows.get(0).getString(0));
+        return rows.isEmpty() || rows.get(0).isNullAt(0)
+                ? -1
+                : Long.parseLong(rows.get(0).getString(0));
     }
 
     public static String inputFingerprint(Config config) throws Exception {
@@ -136,8 +141,7 @@ public final class Generator {
             if (!fingerprint.equals(inputFingerprint(c))) {
                 throw new IllegalStateException("Cannot resume: input fingerprint differs");
             }
-            if (spark.sql("SELECT 1 FROM " + table + ".refs WHERE name='benchmark_input'")
-                            .count()
+            if (spark.sql("SELECT 1 FROM " + table + ".refs WHERE name='benchmark_input'").count()
                     > 0) {
                 throw new IllegalStateException("Cannot resume: generation already completed");
             }
@@ -289,9 +293,7 @@ public final class Generator {
                                 + " bytes,sum(record_count) rows FROM "
                                 + table
                                 + ".files GROUP BY partition ORDER BY partition")
-                .show(
-                        c.integer("dataset.buckets") * c.integer("dataset.buckets"),
-                        false);
+                .show(c.integer("dataset.buckets") * c.integer("dataset.buckets"), false);
         {
             List<Map<String, Object>> distribution = new ArrayList<>();
             for (Row row :
@@ -316,6 +318,16 @@ public final class Generator {
                 + "USING iceberg PARTITIONED BY ("
                 + partitioning(config)
                 + ") "
+                + (config.all().containsKey("catalog.tableLocationRoot")
+                        ? "LOCATION '"
+                                + (config.get("catalog.tableLocationRoot").replaceAll("/+$", "")
+                                                + "/"
+                                                + config.get("catalog.namespace")
+                                                + "/"
+                                                + config.get("catalog.table"))
+                                        .replace("'", "''")
+                                + "' "
+                        : "")
                 + "TBLPROPERTIES ('format-version'='2', 'write.format.default'='parquet', "
                 + "'write.parquet.compression-codec'='zstd', 'write.target-file-size-bytes'='"
                 + config.number("dataset.fileBytes")

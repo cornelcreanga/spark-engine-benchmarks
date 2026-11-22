@@ -1,0 +1,4 @@
+title = "Spark benchmark secret checks"
+
+[extend]
+useDefault = true

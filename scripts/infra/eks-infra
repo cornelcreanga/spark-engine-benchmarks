@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# All AWS changes use a reviewed Terraform plan and an explicit environment workspace.
+set -euo pipefail
+umask 077
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+if [[ $# -lt 2 || $# -gt 3 || ! $1 =~ ^[a-z][a-z0-9-]{0,19}$ ]]; then
+    echo 'Usage: scripts/infra/eks-infra ENV init|plan|apply|destroy|output [TEST]' >&2
+    exit 2
+fi
+ENVIRONMENT=$1
+ACTION=$2
+TEST=${3:-baseline}
+[[ $TEST =~ ^[a-z][a-z0-9-]{0,39}$ ]] || { echo "Invalid test name" >&2; exit 2; }
+TF=${TERRAFORM_BIN:-terraform}
+if ! command -v "$TF" >/dev/null 2>&1; then
+    TF="$ROOT/build/tools/terraform/terraform"
+fi
+[[ -x $(command -v "$TF" 2>/dev/null || true) ]] || { echo 'Install Terraform >=1.10, or set TERRAFORM_BIN.' >&2; exit 1; }
+DIRECTORY="$ROOT/infrastructure/eks"
+VARIABLES="$DIRECTORY/local/$ENVIRONMENT.tfvars"
+PLAN="$ROOT/build/eks/$ENVIRONMENT-$TEST.tfplan"
+TEST_VARIABLES="$DIRECTORY/local/tests/$TEST.tfvars"
+TEST_ARGS=()
+if [[ $# == 3 ]]; then
+    [[ -f $TEST_VARIABLES ]] || { echo "Missing $TEST_VARIABLES" >&2; exit 1; }
+    TEST_ARGS=(-var-file="$TEST_VARIABLES")
+fi
+case "$ACTION" in
+    init)
+        unset TF_WORKSPACE
+        "$TF" -chdir="$DIRECTORY" init
+        "$TF" -chdir="$DIRECTORY" workspace select -or-create "$ENVIRONMENT"
+        exit
+        ;;
+    plan|apply|destroy|output) ;;
+    *) echo "Unknown action: $ACTION" >&2; exit 2 ;;
+esac
+# Pin every command as well as the local selector, including concurrent environments.
+export TF_WORKSPACE="$ENVIRONMENT"
+# Never silently create/select the default workspace for a different account.
+WORKSPACES=$("$TF" -chdir="$DIRECTORY" workspace list -no-color)
+FOUND=false
+while read -r first second; do
+    if [[ ${second:-$first} == "$ENVIRONMENT" ]]; then FOUND=true; fi
+done <<< "$WORKSPACES"
+$FOUND || { echo "Run scripts/infra/eks-infra $ENVIRONMENT init first." >&2; exit 1; }
+if [[ $ACTION == output ]]; then
+    exec "$TF" -chdir="$DIRECTORY" output -json connection
+fi
+[[ -f $VARIABLES ]] || { echo "Missing $VARIABLES; copy an examples/*.tfvars.example file." >&2; exit 1; }
+mkdir -p "$ROOT/build/eks"
+case "$ACTION" in
+    plan) exec "$TF" -chdir="$DIRECTORY" plan -var-file="$VARIABLES" "${TEST_ARGS[@]}" -var="environment=$ENVIRONMENT" -var="test_name=$TEST" -out="$PLAN" ;;
+    apply)
+        [[ -f $PLAN ]] || { echo "Run scripts/infra/eks-infra $ENVIRONMENT plan $TEST first." >&2; exit 1; }
+        # Terraform applies exactly the saved plan. No implicit plan/apply or auto-approve.
+        exec "$TF" -chdir="$DIRECTORY" apply "$PLAN"
+        ;;
+    destroy) exec "$TF" -chdir="$DIRECTORY" destroy -var-file="$VARIABLES" "${TEST_ARGS[@]}" -var="environment=$ENVIRONMENT" -var="test_name=$TEST" ;;
+esac

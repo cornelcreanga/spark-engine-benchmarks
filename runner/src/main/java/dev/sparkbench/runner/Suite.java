@@ -10,6 +10,8 @@ import java.util.*;
 
 final class Suite {
     boolean safeToRestore = true;
+    Path lastJobDirectory;
+    final Set<String> stagedQuantonJars = new HashSet<>();
     final Config base;
     final Path output;
 
@@ -89,10 +91,19 @@ final class Suite {
     }
 
     Path job(Config c, String action, String label) throws Exception {
+        lastJobDirectory = null;
+        if (Quanton.enabled(c)) {
+            String uri = Quanton.jobUri(c);
+            if (!stagedQuantonJars.contains(uri)) {
+                Quanton.stage(c, uri);
+                stagedQuantonJars.add(uri);
+            }
+        }
         String name = "sb-" + label + "-" + UUID.randomUUID().toString().substring(0, 8);
         c = c.with("benchmark.applicationName", name);
         Path dir = output.resolve(name);
         Files.createDirectories(dir);
+        lastJobDirectory = dir;
         Path properties = dir.resolve("job.properties");
         c.store(properties);
         Path config = dir.resolve("configmap.json");
@@ -108,17 +119,25 @@ final class Suite {
         Path manifest = dir.resolve("application.json");
         write(manifest, spark(c, name, action));
         apply(config);
-        safeToRestore = false;
-        apply(manifest);
+        Quanton.Submission quanton = Quanton.enabled(c) ? new Quanton.Submission(name) : null;
         Exception failure = null;
+        Utilization utilization = null;
         try {
+            safeToRestore = false;
+            if (quanton == null) utilization = Utilization.start(c, dir, name);
+            apply(manifest);
+            if (quanton != null) {
+                quanton.await(c, this);
+                utilization = Utilization.start(c, dir, quanton.child);
+            }
             long deadline = System.nanoTime() + c.number("spark.timeoutSeconds") * 1_000_000_000L;
             while (true) {
                 String state =
-                        kubectl(
+                        kubectlStdout(
+                                        60,
                                         "get",
                                         "sparkapplication",
-                                        name,
+                                        quanton == null ? name : quanton.child,
                                         "-o",
                                         "jsonpath={.status.applicationState.state}")
                                 .trim();
@@ -138,14 +157,26 @@ final class Suite {
         } catch (Exception e) {
             failure = e;
         } finally {
+            if (utilization != null) utilization.close();
             try {
-                String status = kubectl("get", "sparkapplication", name, "-o", "json");
+                if (quanton != null) {
+                    Files.writeString(
+                            dir.resolve("quanton-status.json"),
+                            kubectl("get", Quanton.RESOURCE, name, "-o", "json"));
+                }
+                String status =
+                        kubectl(
+                                "get",
+                                "sparkapplication",
+                                quanton == null ? name : quanton.child,
+                                "-o",
+                                "json");
                 Files.writeString(dir.resolve("status.json"), status);
             } catch (Exception e) {
                 Files.writeString(dir.resolve("status-error.txt"), e.toString());
             }
             try {
-                String logs = kubectl("logs", name + "-driver");
+                String logs = kubectl("logs", (quanton == null ? name : quanton.child) + "-driver");
                 Files.writeString(dir.resolve("driver.log"), logs);
                 String result =
                         logs.lines()
@@ -182,7 +213,8 @@ final class Suite {
                                 "get",
                                 "pods",
                                 "-l",
-                                "sparkoperator.k8s.io/app-name=" + name,
+                                "sparkoperator.k8s.io/app-name="
+                                        + (quanton == null ? name : quanton.child),
                                 "-o",
                                 "json"));
             } catch (Exception ignored) {
@@ -223,21 +255,25 @@ final class Suite {
         if (failure != null) {
             if (!safeToRestore) {
                 try {
-                    kubectl(
-                            "delete",
-                            "sparkapplication",
-                            name,
-                            "--ignore-not-found=true",
-                            "--cascade=foreground",
-                            "--wait=true",
-                            "--timeout=120s");
-                    kubectl(
-                            "wait",
-                            "--for=delete",
-                            "pod",
-                            "-l",
-                            "sparkoperator.k8s.io/app-name=" + name,
-                            "--timeout=120s");
+                    if (quanton != null) {
+                        quanton.stop(this);
+                    } else {
+                        kubectl(
+                                "delete",
+                                "sparkapplication",
+                                name,
+                                "--ignore-not-found=true",
+                                "--cascade=foreground",
+                                "--wait=true",
+                                "--timeout=120s");
+                        kubectl(
+                                "wait",
+                                "--for=delete",
+                                "pod",
+                                "-l",
+                                "sparkoperator.k8s.io/app-name=" + name,
+                                "--timeout=120s");
+                    }
                     safeToRestore = true;
                 } catch (Exception stop) {
                     failure.addSuppressed(stop);
@@ -308,6 +344,7 @@ final class Suite {
                     }
                 } catch (Exception e) {
                     failure = e;
+                    if (benchmarkDirectory == null) benchmarkDirectory = lastJobDirectory;
                 } finally {
                     try {
                         if (!safeToRestore) {

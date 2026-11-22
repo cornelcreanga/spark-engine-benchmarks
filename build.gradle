@@ -50,37 +50,7 @@ project(':dataset-generator') {
 project(':benchmarks') {
     dependencies {
         implementation project(':core')
-        implementation project(':results')
         compileOnly "org.apache.spark:spark-sql_${scalaBinary}:${compileSparkVersion}"
-    }
-}
-
-project(':results') {
-    dependencies {
-        implementation project(':core')
-    }
-}
-
-project(':jobs') {
-    dependencies {
-        compileOnly "org.apache.iceberg:iceberg-spark-runtime-4.0_${scalaBinary}:${icebergVersion}"
-        implementation project(':core')
-        implementation project(':dataset-generator')
-        implementation project(':benchmarks')
-        implementation project(':results')
-        compileOnly "org.apache.spark:spark-sql_${scalaBinary}:${compileSparkVersion}"
-    }
-    tasks.named('jar') {
-        archiveFileName = 'spark-bench-jobs.jar'
-        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-        from {
-            configurations.runtimeClasspath.collect {
-                it.isDirectory() ? it : zipTree(it)
-            }
-        }
-        manifest {
-            attributes 'Main-Class': 'dev.sparkbench.jobs.Main'
-        }
     }
 }
 
@@ -94,27 +64,6 @@ project(':runner') {
     }
 }
 
-project(':spark-images') {
-    tasks.register('buildImage', JavaExec) {
-        dependsOn ':jobs:jar', ':runner:classes'
-        classpath = project(':runner').sourceSets.main.runtimeClasspath
-        mainClass = 'dev.sparkbench.runner.Main'
-        workingDir = rootDir
-        args 'image', (rootProject.findProperty('config') ?: 'config/k8s/s3-compatible.properties'),
-        (rootProject.findProperty('engine') ?: 'config/engines/oss.properties')
-    }
-}
-
-project(':infrastructure') {
-    tasks.register('provision', JavaExec) {
-        dependsOn ':runner:classes'
-        classpath = project(':runner').sourceSets.main.runtimeClasspath
-        mainClass = 'dev.sparkbench.runner.Main'
-        workingDir = rootDir
-        args 'provision', (rootProject.findProperty('config') ?: 'config/k8s/s3-compatible.properties')
-    }
-}
-
 // Local Spark tests talk to themselves over loopback; binding to the host's network address
 // breaks when the network (VPN, Wi-Fi) changes mid-test.
 allprojects {
@@ -123,12 +72,18 @@ allprojects {
     }
 }
 
-tasks.register('verify', JavaExec) {
-    dependsOn ':runner:classes'
-    classpath = project(':runner').sourceSets.main.runtimeClasspath
+tasks.register('verifyUnit', JavaExec) {
+    dependsOn ':runner:testClasses', ':jobs-spark35:jar', ':jobs-spark40:jar'
+    classpath = project(':runner').sourceSets.test.runtimeClasspath
     mainClass = 'dev.sparkbench.runner.SelfTest'
     workingDir = rootDir
 }
+
+tasks.register('verifyIntegration') {
+    description = 'Run local Spark dataset and compaction integration tests; no cloud.'
+    group = 'verification'
+}
+tasks.named('check') { dependsOn 'verifyUnit' }
 
 project(':dataset-generator') {
     tasks.register('verifyDataset', JavaExec) {
@@ -139,28 +94,12 @@ project(':dataset-generator') {
     }
 }
 
-tasks.named('verify') {
+tasks.named('verifyIntegration') {
     dependsOn ':dataset-generator:verifyDataset'
 }
 
-project(':jobs') {
-    dependencies {
-        testImplementation "org.apache.spark:spark-sql_${scalaBinary}:${compileSparkVersion}"
-        testRuntimeOnly "org.apache.iceberg:iceberg-spark-runtime-4.0_${scalaBinary}:${icebergVersion}"
-    }
-    tasks.register('verifyEventTable', JavaExec) {
-        dependsOn testClasses
-        classpath = sourceSets.test.runtimeClasspath
-        mainClass = 'dev.sparkbench.jobs.EventTableIntegrationTest'
-        workingDir = rootDir
-        maxHeapSize = '3g'
-        jvmArgs '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
-                '--add-opens=java.base/java.nio=ALL-UNNAMED'
-    }
-}
-
-tasks.named('verify') {
-    dependsOn ':jobs:verifyEventTable'
+tasks.named('verifyIntegration') {
+    dependsOn ':jobs-spark40:verifyEventTable'
 }
 
 project(':dataset-generator') {
@@ -172,7 +111,7 @@ project(':dataset-generator') {
         maxHeapSize = '2g'
     }
 }
-tasks.named('verify') { dependsOn ':dataset-generator:verifyOcsf' }
+tasks.named('verifyIntegration') { dependsOn ':dataset-generator:verifyOcsf' }
 project(':dataset-generator') {
     tasks.register('verifyCalibrated', JavaExec) {
         dependsOn testClasses
@@ -182,19 +121,8 @@ project(':dataset-generator') {
         maxHeapSize = '2g'
     }
 }
-tasks.named('verify') { dependsOn ':dataset-generator:verifyCalibrated' }
-project(':jobs') {
-    tasks.register('verifyOcsfTable', JavaExec) {
-        dependsOn testClasses
-        classpath = sourceSets.test.runtimeClasspath
-        mainClass = 'dev.sparkbench.jobs.OcsfTableIntegrationTest'
-        workingDir = rootDir
-        maxHeapSize = '3g'
-        jvmArgs '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
-                '--add-opens=java.base/java.nio=ALL-UNNAMED'
-    }
-}
-tasks.named('verify') { dependsOn ':jobs:verifyOcsfTable' }
+tasks.named('verifyIntegration') { dependsOn ':dataset-generator:verifyCalibrated' }
+tasks.named('verifyIntegration') { dependsOn ':jobs-spark40:verifyOcsfTable' }
 
 // Gluten publishes its Velox bundle only as an Apache release tarball (linux/amd64), not to Maven.
 ext {
@@ -274,7 +202,6 @@ project(':emr-jobs') {
         rootProject.file('core/src/main/java'),
         rootProject.file('dataset-generator/src/main/java'),
         rootProject.file('benchmarks/src/main/java'),
-        rootProject.file('results/src/main/java'),
         rootProject.file('jobs/src/main/java'),
     ]
     // The OCSF catalog the generator reads at runtime.

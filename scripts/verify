@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Offline checks: no AWS/Kubernetes deployment or image publication.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --integration ) ]]; then
+  echo 'Usage: scripts/verify [--integration]' >&2
+  exit 2
+fi
+python3 scripts/checks/check-repository.py
+python3 scripts/checks/scan-secrets.py
+python3 -m compileall -q scripts
+while IFS= read -r -d '' file; do
+  if [[ $file == *.sh ]] || head -n 1 "$file" | grep -q '^#!/usr/bin/env bash'; then
+    bash -n "$file"
+  fi
+done < <(find scripts .githooks -type f ! -path '*/__pycache__/*' -print0)
+./gradlew :runner:installDist :jobs-spark40:jar :jobs-spark35:jar
+./gradlew verifyUnit
+python3 scripts/checks/check-profiles.py
+for test in scripts/tests/test-*.py; do
+  echo "Checking $test"
+  python3 "$test"
+done
+if [[ ${1:-} == --integration ]]; then
+  ./gradlew verifyIntegration
+fi
+echo 'Offline verification passed. Live engine acceleration and performance need a separately authorized smoke run.'

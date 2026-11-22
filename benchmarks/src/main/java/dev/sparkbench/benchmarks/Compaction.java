@@ -1,7 +1,7 @@
 package dev.sparkbench.benchmarks;
 
 import dev.sparkbench.core.Config;
-import dev.sparkbench.results.Report;
+import dev.sparkbench.core.Report;
 
 import org.apache.spark.sql.*;
 

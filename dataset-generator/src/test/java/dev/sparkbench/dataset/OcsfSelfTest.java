@@ -16,6 +16,23 @@ public final class OcsfSelfTest {
     public static void main(String[] args) throws Exception {
         Config c = Config.load(Path.of("config/base.properties"));
         c.validateWorkload();
+        String tableSql = Generator.createTableSql(c);
+        check(!tableSql.contains("LOCATION '"), "default catalog resolves its own table location");
+        Config glue = c.with("catalog.tableLocationRoot", "s3://benchmark/warehouse/");
+        check(
+                Generator.createTableSql(glue)
+                        .contains(
+                                "LOCATION 's3://benchmark/warehouse/"
+                                        + c.get("catalog.namespace")
+                                        + "/"
+                                        + c.get("catalog.table")
+                                        + "' TBLPROPERTIES"),
+                "Glue table location uses S3 rather than the account-ID warehouse");
+        check(
+                Generator.createTableSql(
+                                glue.with("catalog.tableLocationRoot", "s3://benchmark/a'b"))
+                        .contains("LOCATION 's3://benchmark/a''b/"),
+                "table location escapes SQL quotes");
         OcsfCatalog cat = OcsfCatalog.INSTANCE;
         OcsfEvents events = new OcsfEvents(c);
         var schema = EventTable.generationSchema(c);
@@ -23,7 +40,7 @@ public final class OcsfSelfTest {
         check(schema.length() == 207, "200 scalar + 5 benchmark + map + generation bucket");
         check(c.calibrated(), "the workload contract names a calibration profile");
         try {
-            Config.load(Path.of("config/smoke.properties")).validateWorkload();
+            Config.load(Path.of("config/workloads/ocsf-64m-sort.properties")).validateWorkload();
             throw new AssertionError("Workload without a calibration profile accepted");
         } catch (IllegalArgumentException expected) {
         }
@@ -71,7 +88,9 @@ public final class OcsfSelfTest {
             Path file = temporary.resolve("job.properties");
             c.store(file);
             check(
-                    Config.load(file).get(Config.CALIBRATION_JSON).equals(c.get(Config.CALIBRATION_JSON)),
+                    Config.load(file)
+                            .get(Config.CALIBRATION_JSON)
+                            .equals(c.get(Config.CALIBRATION_JSON)),
                     "standalone effective config embeds the profile");
         } finally {
             try (var files = Files.walk(temporary)) {

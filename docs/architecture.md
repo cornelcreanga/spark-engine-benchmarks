@@ -1,0 +1,107 @@
+# Architecture and configuration
+
+A local Java runner orchestrates work; application JARs execute inside Spark.
+Terraform deployment, preparation, validation and monitoring are outside the timed
+compaction procedure. Both Kubernetes and EMR runners share the configuration model.
+
+| Source/project | Responsibility |
+|---|---|
+| `core` | Config composition/validation, CLI selections, JSON/SQL, result emission |
+| `dataset-generator` | OCSF schema, deterministic sessions, physical-size calibration |
+| `benchmarks` | Rewrite procedure, baseline restoration, validators and task counters |
+| `jobs/src/` | Shared Spark driver entry point and local integration tests |
+| `jobs/spark35/` (`:jobs-spark35`) | Spark 3.5 / Scala 2.12 assembly definition |
+| `jobs/spark40/` (`:jobs-spark40`) | Spark 4 / Scala 2.13 assembly definition |
+| `runner` | Kubernetes manifests, engine image building, jobs and metrics lifecycle |
+| `emr/jobs`, `emr/runner` | EMR-specific entry point and Steps orchestration |
+| `infrastructure/` | Terraform/Kubernetes definitions; not a Gradle wrapper project |
+
+The assembly directories contain their own `build.gradle`. Spark 3.5 compiles the
+shared sources against its APIs; Spark 4 uses the shared project dependencies.
+Neither application JAR supplies Spark/Scala runtime libraries; the engine image
+provides those. Java 17 bytecode requires Java 17+ in that image.
+
+## Configuration roles
+
+```text
+config/
+  base.properties       Shared framework defaults and default profile selections
+  deployments/          Context, registry, storage/catalog, EMR connection examples
+  engines/              Distribution, versions, libraries and native runtime flags
+  workloads/            Dataset, strategy, compaction and measurement policy
+  resources/            CPU, task slots, heap, native memory and overhead presets
+  experiments/          Named historical combinations of versions/images/presets
+  local/                Ignored account values and user overrides
+```
+
+`config.parent` loads first; `config.includes` overlays each named file in order.
+`config.workload` selects a workload and `config.resources` selects a preset
+directory. The declaring file's own values then apply. Paths resolve relative to
+the declaring file, including `dataset.calibration` and `config.overrides`.
+
+For an engine run, composition is:
+
+```text
+base + deployment + workload
+→ selected engine runtime
+→ selected resource preset: common.properties, then <engine>.properties
+→ explicit sizing from the site/local config (including inherited local files)
+→ optional config.overrides file
+```
+
+A historical experiment may select a preset as part of its configuration. An
+explicit CLI `--resources DIR` takes precedence over that selection. Known engine
+names require a matching allocation file; an unsupported combination fails instead
+of silently using the wrong native-memory budget. `Config.forEngine` is the shared
+composition boundary; `overlay` alone does not resolve engine resource presets.
+
+Reusable engine files do not contain executor sizing or rewrite strategy. Workloads
+contain no CPU/memory assignments. Resource files contain allocation settings only.
+A site can still override individual sizing keys directly, with predictable priority.
+
+## Example: your settings win
+
+```properties
+# config/local/my-run.properties
+config.parent=../deployments/kubernetes/eks-glue.properties
+config.workload=../workloads/ocsf-1g-sort.properties
+config.resources=../resources/smoke
+# Add your account's context, registry, warehouse, service-account role here.
+spark.executor.cores=2
+spark.executor.memory=5g
+# Optional final file for runtime flags or any other explicit overrides:
+# config.overrides=my-overrides.properties
+```
+
+```bash
+scripts/bench plan config/local/my-run.properties config/engines/comet.properties
+scripts/bench plan config/local/my-run.properties config/engines/comet.properties \
+  --resources config/resources/comparison --strategy binpack
+```
+
+CLI paths are repository-root-relative. No behavior depends on a config filename
+ending in `-smoke`; the file's selectors or explicit options choose resources.
+Changing a strategy does not change input size, engine images or resource budgets.
+Native memory and JVM heap are distinct budgets. Quanton's convenience off-heap
+ratio changes the effective JVM/native split; verify JVM flags and pod limits in a smoke.
+
+## Execution and output
+
+The control engine prepares/restores `benchmark_input`. Each repetition resets the
+baseline, compacts, optionally validates outside the timer, then restores in cleanup.
+Changing the dataset fingerprint requires a new table. See [the workload guide](dataset.md).
+
+The workstation flattens the resolved configuration before shipping job properties;
+drivers never reopen workstation-only resource/workload/override files. Generated
+artifacts go under `build/results/<suite>/<job>/`, including effective properties,
+status/manifests, driver logs, results, verification and utilization summaries.
+These may contain account metadata or private logs and remain ignored by Git.
+
+Python helpers are grouped under `scripts/infra`, `benchmarks`, `monitoring`, `checks`,
+`tests`, `data` and `results`. Keep `scripts/bench` and `scripts/bench-emr` as public
+entry points. `scripts/verify` runs offline checks; `--integration` adds local Spark
+tests. Terraform and optional EMR build checks are separately documented.
+
+Historical artifacts live in [docs/reports](reports/README.md), separate from guides.
+The [experiment index](../config/experiments/README.md) records compatibility limits,
+including the private experimental Quanton upstream-Iceberg image.

@@ -1,0 +1,17 @@
+# Shared worker hardware for OSS Spark, DataFusion Comet and Quanton.
+# Active suite: OSS Spark, Comet and Quanton. Gluten remains available separately.
+enabled_engines          = ["oss", "comet", "quanton"]
+instance_types           = ["r8id.4xlarge"]
+node_architecture        = "amd64"
+node_count               = 5
+capacity_type            = "ON_DEMAND"
+node_disk_gib            = 100
+node_disk_type           = "gp3"
+node_disk_iops           = 3000
+node_disk_throughput_mib = 125
+# Workload/executor budgets are in config/workloads/ocsf-1t-sort.properties.
+# Edit this test file to vary EC2/EBS hardware independently of that workload.
+catalog_backend    = "glue"
+node_local_storage = true
+
+# Workers always use one AZ; optionally set worker_availability_zone to choose it.

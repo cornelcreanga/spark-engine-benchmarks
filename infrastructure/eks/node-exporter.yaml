@@ -1,0 +1,52 @@
+# Optional benchmark diagnostics. Read-only host counters; no AWS resources or IAM changes.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: benchmark-node-exporter
+  namespace: spark-bench
+spec:
+  selector:
+    matchLabels: {app: benchmark-node-exporter}
+  template:
+    metadata:
+      labels: {app: benchmark-node-exporter}
+    spec:
+      automountServiceAccountToken: false
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector: {kubernetes.io/os: linux}
+      containers:
+        - name: exporter
+          image: quay.io/prometheus/node-exporter:v1.9.1
+          args:
+            - --path.procfs=/host/proc
+            - --path.sysfs=/host/sys
+            - --collector.disable-defaults
+            - --collector.cpu
+            - --collector.diskstats
+            - --collector.netdev
+            - --collector.netstat
+            - --collector.netstat.fields=^(Tcp_|TcpExt_).*
+            - --collector.sockstat
+            - --collector.pressure
+            - --collector.ethtool
+            - --collector.ethtool.device-include=^(ens|eth|enp).*
+            - --collector.ethtool.metrics-include=.*allowance.*
+          ports: [{name: metrics, containerPort: 9100}]
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: proc, mountPath: /host/proc, readOnly: true}
+            - {name: sys, mountPath: /host/sys, readOnly: true}
+      volumes:
+        - name: proc
+          hostPath: {path: /proc, type: Directory}
+        - name: sys
+          hostPath: {path: /sys, type: Directory}

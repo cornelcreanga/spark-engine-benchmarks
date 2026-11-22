@@ -10,17 +10,24 @@ public final class Main {
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
             throw new IllegalArgumentException(
-                    "Usage:"
-                        + " plan|provision|image|prepare|generate|run|reset|validate|validate-trino"
-                        + " CONFIG [ENGINE ...]");
+                    "Usage: plan|provision|image|prepare|generate|run|reset|validate|validate-trino"
+                        + " CONFIG [ENGINE ...] [--workload FILE] [--resources DIR] [--overrides"
+                        + " FILE] [--strategy sort|binpack]");
         }
-        Config base = Config.load(Path.of(args[1]));
+        RunProfiles selection = RunProfiles.parse(args);
+        Config base = selection.site();
         base.validate();
-        Config control = base.overlay(Config.load(Path.of("config/engines/oss.properties")));
+        Config control =
+                base.forEngine(
+                        Config.load(
+                                Path.of(
+                                        base.get(
+                                                "benchmark.controlEngineConfig",
+                                                "config/engines/oss.properties"))));
         control.validate();
         List<Config> engines = new ArrayList<>();
-        for (int i = 2; i < args.length; i++) {
-            Config c = base.overlay(Config.load(Path.of(args[i])));
+        for (Path profile : selection.engines()) {
+            Config c = base.forEngine(Config.load(profile));
             c.validate();
             engines.add(c);
         }

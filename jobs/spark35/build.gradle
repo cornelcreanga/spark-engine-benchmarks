@@ -1,0 +1,23 @@
+// Shared application assembly for Spark 3.5 / Scala 2.12.
+sourceSets.main.java.srcDirs = [
+    rootProject.file('core/src/main/java'),
+    rootProject.file('dataset-generator/src/main/java'),
+    rootProject.file('benchmarks/src/main/java'),
+    rootProject.file('jobs/src/main/java'),
+]
+sourceSets.main.resources.srcDirs = [rootProject.file('dataset-generator/src/main/resources')]
+dependencies {
+    def api = { compileOnly(it) { transitive = false } }
+    ['spark-sql', 'spark-catalyst', 'spark-core', 'spark-sql-api', 'spark-common-utils',
+     'spark-unsafe'].each { api "org.apache.spark:${it}_2.12:3.5.2" }
+    api 'org.scala-lang:scala-library:2.12.18'
+    api 'org.apache.hadoop:hadoop-client-api:3.3.4'
+    api 'org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.11.0'
+    ['jackson-databind', 'jackson-core', 'jackson-annotations'].each {
+        api "com.fasterxml.jackson.core:${it}:2.15.2"
+    }
+}
+tasks.named('jar') {
+    archiveFileName = 'spark-bench-jobs-spark35.jar'
+    manifest { attributes 'Main-Class': 'dev.sparkbench.jobs.Main' }
+}

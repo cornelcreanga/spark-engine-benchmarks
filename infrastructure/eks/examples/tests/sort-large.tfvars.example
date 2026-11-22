@@ -1,0 +1,14 @@
+instance_types           = ["r6i.4xlarge"]
+node_architecture        = "amd64"
+node_count               = 3
+capacity_type            = "ON_DEMAND"
+node_disk_gib            = 500
+node_disk_type           = "gp3"
+node_disk_iops           = 6000
+node_disk_throughput_mib = 500
+test_benchmark_properties = {
+  "spark.executor.instances" = "6"
+  "spark.executor.cores"     = "4"
+  "spark.executor.memory"    = "8g"
+  "spark.shufflePartitions"  = "192"
+}
