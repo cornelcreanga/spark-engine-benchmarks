@@ -1,8 +1,10 @@
 # SELECT benchmark proposals
 
-Status: proposals only. These queries, generator extensions and runner options are
-not implemented. The goal is to compare OSS Spark, Comet and Quanton on read and
-analytics workloads using the same immutable Iceberg input.
+An initial OSS-only MAP/VARIANT SELECT suite is implemented in the
+[Minikube prototype](minikube.md), with executable templates in
+`sql/select/queries.json`. Multi-engine execution, threat-fixture generation and
+the broader stress variants below remain proposals. The goal is to compare read
+and analytics workloads using the same immutable Iceberg input.
 
 ## Proposed query suite
 
@@ -16,9 +18,11 @@ analytics workloads using the same immutable Iceberg input.
 | Q06 | A single machine's event timeline | Selective filtering, ordering |
 | Q07 | Launched processes that subsequently produced network events | Filtered self-join, process correlation |
 | Q08 | Machines with the largest increases in event counts between minutes | Aggregation, window functions |
-| Q09 | Filtering and grouping on populated `attributes` fields | Map decoding and lookup |
-| Q10 | All event fields for a customer and time interval | Wide decoding, map materialization |
-| Q11 | Command-line threat hunting using regular expressions | String scan, regex evaluation |
+| Q09 | Search a physically shredded attribute key and its MAP equivalent | Map lookup versus Variant extraction |
+| Q10 | Search a residual attribute key and its MAP equivalent | Map lookup versus residual Variant extraction |
+| Q11 | All event fields for a customer and time interval | Wide decoding, map materialization |
+| Q12 | Command-line threat hunting using one regular expression | String scan, regex evaluation |
+| Q13 | Command-line threat hunting using independent regex rules | Multiple regex evaluations per row |
 
 Use actual generated values for query parameters. Include frequent and uncommon
 customers, machines and executable names, and record selectivity. The current
@@ -37,7 +41,7 @@ than nested native OCSF documents. See [the dataset contract](dataset.md).
 
 ## Regex-heavy threat hunting
 
-Q11 scans command lines for suspicious patterns. Detection strings are inert data;
+Q12/Q13 scan command lines for suspicious patterns. Detection strings are inert data;
 the benchmark never executes commands. The rules represent benchmark workloads,
 not a production detection system.
 
@@ -53,6 +57,10 @@ for fixture strings. Define the pattern independently of SQL string escaping;
 render or bind it consistently for each engine. Initially use a shared subset of
 regex features: avoid backreferences, lookbehind and nested ambiguous quantifiers.
 Pattern semantics and native support must be tested rather than assumed identical.
+
+The initial prototype uses existing synthetic command lines and a 25-rule bank.
+It does not inject attacks or claim that physically shredded fields are projected
+efficiently by the reader; the Minikube guide records observed reader limits.
 
 ### Workload variants
 

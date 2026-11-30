@@ -42,6 +42,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
     private static final int MAX_CAUSED = 10_000;
 
     private final OcsfEvents rows;
+    private final PowerShellTexts powershell;
     private final Identities identities;
     private final Archetype[] archetypes;
     private final long seed, hourStart;
@@ -49,6 +50,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
 
     public CalibratedEvents(Config c) {
         rows = new OcsfEvents(c);
+        powershell = new PowerShellTexts(c);
         try {
             JsonNode profile = new ObjectMapper().readTree(c.get(Config.CALIBRATION_JSON));
             List<Archetype> list = new ArrayList<>();
@@ -165,6 +167,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
         final Choice<Platform> platforms;
         final double machineSigma, lifetimeMu, lifetimeSigma, rowsPerSession;
         final double cmdDistinct, cmdLengthMu, cmdLengthSigma;
+        final Map<String, Choice<Integer>> commandLengths = new HashMap<>();
         final long registeredDomains, domainsPerRegistered;
         final Choice<Endpoint> endpoints;
         final Choice<String> extensions;
@@ -181,6 +184,25 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
                     life.path("lifetime_ms_p90").asDouble(1000), 1.2816);
             JsonNode processes = a.path("processes");
             double launches = Math.max(1, processes.path("launches").asDouble(1));
+            for (JsonNode executable : processes.path("executableProfiles")) {
+                List<Integer> sizes = new ArrayList<>();
+                List<Double> weights = new ArrayList<>();
+                for (JsonNode entry : executable.path("lengthHistogram")) {
+                    int size = entry.get(0).asInt(-1);
+                    double count = entry.get(1).asDouble();
+                    if (size < 0 || size > 1_048_576 || !Double.isFinite(count) || count <= 0)
+                        throw new IllegalArgumentException("Invalid executable command histogram");
+                    sizes.add(size);
+                    weights.add(count);
+                }
+                int missing = executable.path("missingCommandLines").asInt(0);
+                if (missing > 0) {
+                    sizes.add(-1);
+                    weights.add((double) missing);
+                }
+                if (!sizes.isEmpty()) commandLengths.put(executable.path("name").asText(),
+                        new Choice<>(sizes, weights));
+            }
             cmdDistinct = Math.min(1, processes.path("distinct_cmdlines").asDouble(0) / launches);
             cmdLengthMu = Math.log(Math.max(8, processes.path("cmdline_len_p50").asDouble(64)));
             cmdLengthSigma = sigma(processes.path("cmdline_len_p50").asDouble(64),
@@ -321,7 +343,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
             for (JsonNode entry : processes.path("vocabulary")) {
                 String name = entry.get(0).asText();
                 double count = entry.get(1).asDouble();
-                boolean win = name.matches(".*\\.(exe|com|bat|scr|cmd)");
+                boolean win = processes.has("executableProfiles") || name.matches(".*\\.(exe|com|bat|scr|cmd)");
                 (win ? windows : unix).add(name);
                 (win ? windowsWeights : unixWeights).add(count);
                 listed += count;
@@ -445,6 +467,18 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
     }
 
     private Proc process(Archetype a, Platform p, long s, String name) {
+        boolean usePowerShell = powershell.select(s, p.id == 0);
+        if (usePowerShell) {
+            name = "powershell.exe";
+        } else if (powershell.share > 0 && isPowerShell(name)) {
+            // The override is the total PowerShell share, not an addition to the base mix.
+            int attempt = 0;
+            do {
+                if (++attempt > 1024)
+                    throw new IllegalArgumentException("PowerShell override requires non-PowerShell executables");
+                name = p.names.pick(OcsfCatalog.mix(s + attempt * 0x9e3779b97f4a7c15L));
+            } while (isPowerShell(name));
+        }
         long pid = 4 + Long.remainderUnsigned(OcsfCatalog.mix(s ^ 0x706964L), 1L << 22) * 4;
         String path = p.id == 0
                 ? (unit(s ^ 0x646972L) < 0.6 ? "C:\\Windows\\System32\\"
@@ -457,7 +491,22 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
                 : OcsfCatalog.hash(name) ^ powerLaw(unit(s ^ 0x76726eL), 1, 64, 1.2);
         int length = (int) Math.max(path.length() + 2, Math.min(32_000,
                 Math.exp(a.cmdLengthMu + a.cmdLengthSigma * normal(unit(OcsfCatalog.mix(variant))))));
+        if (usePowerShell) return new Proc(pid, name, path, powershell.command(path, s));
+        Choice<Integer> measured = a.commandLengths.get(name);
+        if (measured != null) {
+            length = measured.pick(unit(s ^ 0x434d444c454eL));
+            // Preserve empirical lengths exactly; raw command contents never enter the profile.
+            String commandPath = path.length() <= length ? path : name;
+            String command = length < 0 ? null
+                    : (name.equals("powershell.exe") || name.equals("pwsh.exe")) && length >= 256
+                            ? PowerShellTexts.inline(commandPath, s, length) : commandLine(commandPath, variant, length);
+            return new Proc(pid, name, path, command);
+        }
         return new Proc(pid, name, path, commandLine(path, variant, length));
+    }
+
+    private static boolean isPowerShell(String name) {
+        return Set.of("powershell.exe", "pwsh.exe", "powershell", "pwsh").contains(name);
     }
 
     private static String commandLine(String path, long variant, int length) {

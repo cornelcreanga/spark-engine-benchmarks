@@ -397,6 +397,20 @@ public final class Config implements Serializable {
                 throw new IllegalArgumentException("Invalid " + key);
             }
         }
+        if (!Set.of("row-random", "template-v1")
+                .contains(get("dataset.ocsf.fieldPresenceMode", "row-random"))) {
+            throw new IllegalArgumentException("Unknown dataset.ocsf.fieldPresenceMode");
+        }
+        for (String key :
+                List.of(
+                        "dataset.ocsf.templateVariableGroupFraction",
+                        "dataset.ocsf.templateGroupPresenceProbability")) {
+            double probability =
+                    Double.parseDouble(get(key, key.endsWith("Fraction") ? "0.05" : "0.8"));
+            if (!Double.isFinite(probability) || probability < 0 || probability > 1) {
+                throw new IllegalArgumentException("Invalid " + key);
+            }
+        }
         if (values.containsKey("dataset.bucketWeights")) {
             weights("dataset.bucketWeights", integer("dataset.buckets"));
         }

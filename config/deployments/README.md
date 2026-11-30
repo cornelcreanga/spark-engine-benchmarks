@@ -13,3 +13,7 @@ Deployment settings identify context, registry, storage and catalog. Engine libr
 belong in `config/engines/`, input/compaction in `config/workloads/`, and resource
 budgets in `config/resources/`. Use explicit `config.workload`, `config.resources`
 and optional `config.overrides` selectors to compose a run.
+
+`minikube/prototype.properties` is used by the separate direct-submit local adapter
+with a node-local Hadoop catalog. See [the Minikube guide](../../docs/minikube.md);
+it does not use the generic cloud Kubernetes CLI.

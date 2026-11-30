@@ -1,0 +1,15 @@
+[
+  {"id":"Q01", "name":"event-summary", "sql":"SELECT cid,eventtype,date_trunc('minute',eventtime) AS minute,count(*) AS events FROM {table} GROUP BY cid,eventtype,date_trunc('minute',eventtime)"},
+  {"id":"Q02", "name":"tenant-investigation", "sql":"SELECT eventid,eventtime,eventtype,sid,{process_name} AS process_name FROM {table} WHERE cid={customer} AND eventtime >= TIMESTAMP {start} AND eventtime < TIMESTAMP {end}"},
+  {"id":"Q03", "name":"process-top-n", "sql":"SELECT cid,{process_name} AS executable,count(*) AS launches FROM {table} WHERE eventtype='process_activity' AND activity_id=1 GROUP BY cid,{process_name} ORDER BY launches DESC,cid,executable LIMIT 100"},
+  {"id":"Q04", "name":"dns-domains", "sql":"SELECT {dns_name} AS domain,count(*) AS queries,count(DISTINCT sid) AS machines FROM {table} WHERE eventtype='dns_activity' GROUP BY {dns_name}"},
+  {"id":"Q05", "name":"network-destinations", "sql":"SELECT {dst_ip} AS ip,{dst_port} AS port,count(DISTINCT sid) AS machines,count(*) AS events FROM {table} WHERE eventtype='network_activity' GROUP BY {dst_ip},{dst_port}"},
+  {"id":"Q06", "name":"machine-timeline", "sql":"SELECT eventid,eventtime,eventtype,{actor_pid} AS actor_pid FROM {table} WHERE cid={customer} AND sid={machine} ORDER BY eventtime,eventid"},
+  {"id":"Q07", "name":"process-network-correlation", "sql":"WITH launches AS (SELECT cid,sid,{process_pid} AS pid,min(eventtime) AS launched FROM {table} WHERE eventtype='process_activity' AND activity_id=1 GROUP BY cid,sid,{process_pid}), network AS (SELECT cid,sid,{actor_pid} AS pid,min(eventtime) AS contacted,count(*) AS events FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid,{actor_pid}) SELECT l.cid,l.sid,l.pid,n.events FROM launches l JOIN network n ON l.cid=n.cid AND l.sid=n.sid AND l.pid=n.pid WHERE n.contacted>=l.launched"},
+  {"id":"Q08", "name":"activity-bursts", "sql":"WITH counts AS (SELECT cid,sid,date_trunc('minute',eventtime) AS minute,count(*) AS events FROM {table} GROUP BY cid,sid,date_trunc('minute',eventtime)) SELECT *,events-lag(events) OVER (PARTITION BY cid,sid ORDER BY minute) AS delta FROM counts"},
+  {"id":"Q09", "name":"shredded-key-search", "sql":"SELECT count(*) AS matches FROM {table} WHERE {shredded_scope} AND {shredded_expr}={shredded_value}"},
+  {"id":"Q10", "name":"residual-key-search", "sql":"SELECT count(*) AS matches FROM {table} WHERE {residual_scope} AND {residual_expr}={residual_value}"},
+  {"id":"Q11", "name":"wide-tenant-read", "sql":"SELECT {wide_fields} FROM {table} WHERE cid={customer} AND eventtime>=TIMESTAMP {start} AND eventtime<TIMESTAMP {end}"},
+  {"id":"Q12", "name":"regex-single", "sql":"SELECT sum(CASE WHEN {command} RLIKE {regex_one} THEN 1 ELSE 0 END) AS matches FROM {table}"},
+  {"id":"Q13", "name":"regex-rule-bank", "sql":"SELECT {regex_counts} FROM {table}"}
+]

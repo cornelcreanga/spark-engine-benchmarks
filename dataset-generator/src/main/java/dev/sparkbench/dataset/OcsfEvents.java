@@ -18,14 +18,21 @@ public final class OcsfEvents implements java.io.Serializable {
     private final Config config;
     private final Identities identities;
     private final double optionalProbability, recommendedProbability;
+    private final boolean templatePresence;
+    private final double variableGroupFraction, groupPresenceProbability;
     private final Map<String, Integer> promoted;
     private final String[] promotedTypes;
     private final int width, mapIndex, buckets;
     private final long datasetSeed;
+
     /** Per-class field plans; rebuilt lazily after deserialization on each executor. */
     private transient Map<OcsfCatalog.EventClass, Plan> plans;
 
     private static final long ACTIVITY_HASH = OcsfCatalog.hash("activity_id");
+    private static final long TEMPLATE_HASH =
+            OcsfCatalog.hash("spark-engine-benchmarks:template-v1");
+    private static final Map<String, Long> GROUP_HASHES =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Per class, aligned with its fields: promoted column (or -1), forced presence, path hash. */
     private record Plan(int[] positions, boolean[] forced, long[] hashes) {}
@@ -41,6 +48,7 @@ public final class OcsfEvents implements java.io.Serializable {
     /** Nested object layouts by object type and path prefix; both sets are fixed by the schema. */
     private static final Map<String, Map<String, Node>> NODES =
             new java.util.concurrent.ConcurrentHashMap<>();
+
     static final Set<String> FORCED_FIELDS =
             Set.of(
                     "class_uid",
@@ -85,6 +93,12 @@ public final class OcsfEvents implements java.io.Serializable {
         buckets = c.integer("dataset.buckets");
         optionalProbability = c.decimal("dataset.ocsf.optionalFieldProbability");
         recommendedProbability = c.decimal("dataset.ocsf.recommendedFieldProbability");
+        templatePresence =
+                c.get("dataset.ocsf.fieldPresenceMode", "row-random").equals("template-v1");
+        variableGroupFraction =
+                Double.parseDouble(c.get("dataset.ocsf.templateVariableGroupFraction", "0.05"));
+        groupPresenceProbability =
+                Double.parseDouble(c.get("dataset.ocsf.templateGroupPresenceProbability", "0.8"));
         List<OcsfCatalog.Promoted> columns = catalog().promoted(c);
         Map<String, Integer> positions = new HashMap<>();
         promotedTypes = new String[columns.size()];
@@ -150,32 +164,54 @@ public final class OcsfEvents implements java.io.Serializable {
     private static Node node(String type, String prefix) {
         return NODES.computeIfAbsent(type, t -> new java.util.concurrent.ConcurrentHashMap<>())
                 .computeIfAbsent(
-                prefix,
-                key -> {
-                    OcsfCatalog.Field[] fields =
-                            catalog().objects.getOrDefault(type, new OcsfCatalog.Field[0]);
-                    String[] paths = new String[fields.length];
-                    long[] hashes = new long[fields.length];
-                    boolean[] required = new boolean[fields.length];
-                    for (int i = 0; i < fields.length; i++) {
-                        paths[i] = key + '.' + fields[i].path;
-                        hashes[i] = OcsfCatalog.hash(paths[i]);
-                        required[i] = fields[i].requirement.equals("required");
-                    }
-                    return new Node(
-                            fields,
-                            catalog().objectFields.getOrDefault(type, Map.of()),
-                            paths,
-                            hashes,
-                            required);
-                });
+                        prefix,
+                        key -> {
+                            OcsfCatalog.Field[] fields =
+                                    catalog().objects.getOrDefault(type, new OcsfCatalog.Field[0]);
+                            String[] paths = new String[fields.length];
+                            long[] hashes = new long[fields.length];
+                            boolean[] required = new boolean[fields.length];
+                            for (int i = 0; i < fields.length; i++) {
+                                paths[i] = key + '.' + fields[i].path;
+                                hashes[i] = OcsfCatalog.hash(paths[i]);
+                                required[i] = fields[i].requirement.equals("required");
+                            }
+                            return new Node(
+                                    fields,
+                                    catalog().objectFields.getOrDefault(type, Map.of()),
+                                    paths,
+                                    hashes,
+                                    required);
+                        });
     }
 
-    private boolean present(OcsfCatalog.Field field, long seed) {
+    /** One fixed synthetic producer; separate class/activity templates never use row identity. */
+    private long templateSeed(OcsfCatalog.EventClass cls, long activity) {
+        return OcsfCatalog.mix(datasetSeed ^ TEMPLATE_HASH ^ ((long) cls.uid << 32) ^ activity);
+    }
+
+    /** Optional fields under the same two-component object prefix vary together. */
+    private boolean groupPresent(String path, long rowSeed, long templateSeed) {
+        long hash =
+                GROUP_HASHES.computeIfAbsent(
+                        path,
+                        key -> {
+                            int first = key.indexOf('.');
+                            int second = first < 0 ? -1 : key.indexOf('.', first + 1);
+                            return OcsfCatalog.hash(second < 0 ? key : key.substring(0, second));
+                        });
+        return unit(templateSeed ^ hash ^ 0x7661726961626c65L) >= variableGroupFraction
+                || unit(rowSeed ^ hash ^ 0x70726573656e6365L) < groupPresenceProbability;
+    }
+
+    private boolean present(OcsfCatalog.Field field, long rowSeed, long templateSeed) {
         for (OcsfCatalog.Guard guard : field.guards) {
-            if (unit(seed ^ guard.seed())
+            if (unit((templatePresence ? templateSeed : rowSeed) ^ guard.seed())
                     >= (guard.recommended() ? recommendedProbability : optionalProbability))
                 return false;
+            if (templatePresence
+                    && !guard.recommended()
+                    && !groupPresent(guard.path(), rowSeed, templateSeed)) return false;
         }
         return true;
     }
@@ -207,9 +243,12 @@ public final class OcsfEvents implements java.io.Serializable {
         boolean noOverrides = overrides.isEmpty();
         for (int i = 0; i < fields.length; i++) {
             OcsfCatalog.Field field = fields[i];
+            // An explicitly missing calibrated value must not become a random value.
+            if (!noOverrides && overrides.containsKey(field.path)
+                    && overrides.get(field.path) == null) continue;
             Object value = noOverrides ? null : overrides.get(field.path);
             if (value == null) {
-                if (!plan.forced[i] && !present(field, seed)) continue;
+                if (!plan.forced[i] && !present(field, seed, templateSeed(cls, activity))) continue;
                 value =
                         value(
                                 field,
@@ -254,8 +293,7 @@ public final class OcsfEvents implements java.io.Serializable {
             int depth,
             Map<String, OcsfCatalog.Field> lookup) {
         if (path.equals("metadata.profiles")) return cls.profiles;
-        if (path.equals("metadata.extensions"))
-            return EXTENSIONS;
+        if (path.equals("metadata.extensions")) return EXTENSIONS;
         if (f.array) {
             if (path.endsWith("coordinates")) return List.of(12.5, 45.25);
             if (f.logicalType.equals("object_t"))
@@ -282,10 +320,15 @@ public final class OcsfEvents implements java.io.Serializable {
         for (int i = 0; i < node.fields.length; i++) {
             OcsfCatalog.Field f = node.fields[i];
             if (!node.required[i]
-                    && unit(seed ^ node.hashes[i])
+                    && unit(
+                                    (templatePresence ? templateSeed(cls, activity) : seed)
+                                            ^ node.hashes[i])
                             >= (f.requirement.equals("recommended")
                                     ? recommendedProbability
                                     : optionalProbability)) continue;
+            if (templatePresence
+                    && f.requirement.equals("optional")
+                    && !groupPresent(node.paths[i], seed, templateSeed(cls, activity))) continue;
             if (depth >= 2 && f.logicalType.equals("object_t")) continue;
             result.put(
                     f.path,

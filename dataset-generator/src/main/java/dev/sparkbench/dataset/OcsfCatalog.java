@@ -15,7 +15,7 @@ public final class OcsfCatalog {
     public static final String VERSION = "1.9.0";
     public static final OcsfCatalog INSTANCE = load();
 
-    public record Guard(long seed, boolean recommended) {}
+    public record Guard(String path, long seed, boolean recommended) {}
 
     public static final class Field {
         public final String path,
@@ -51,6 +51,7 @@ public final class OcsfCatalog {
                             .map(
                                     v ->
                                             new Guard(
+                                                    (String) v.get("path"),
                                                     hash((String) v.get("path")),
                                                     "recommended".equals(v.get("requirement"))))
                             .toArray(Guard[]::new);

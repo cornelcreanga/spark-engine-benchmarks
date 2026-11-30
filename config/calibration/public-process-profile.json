@@ -1,0 +1,3849 @@
+{
+  "profileVersion": 1,
+  "source": "public",
+  "description": "LANL 2015 (CC0) and DARPA OpTC (public domain) aggregates only. Process executable mix and per-executable command lengths replaced by corrected OpTC benign 2019-09-19, four complete host files; other calibration retained.",
+  "sources": {
+    "lanl2015": "https://csr.lanl.gov/data/cyber1/",
+    "optc": "https://github.com/FiveDirections/OpTC-data",
+    "commandProfiles": "https://doi.org/10.57745/UXCWOC"
+  },
+  "provenance": {
+    "platforms.win.eventMix": "measured: DARPA OpTC benign 19 Sep 2019, 50 hosts, 1 h; multicast heartbeat flows, process handle opens, per-message flows, and file reads excluded. dns_activity derived: LANL 2015 DNS lookups p50 / process starts p50 per computer-hour, times OpTC launches.",
+    "processes.vocabulary": "Measured: corrected OpTC 2019-09-19, four hosts, all observed executable basenames, launch-weighted; synthetic anonymous tail disabled.",
+    "processes.distinct_basenames,top*_share": "measured: LANL 2015 busiest hour (real users; OpTC's emulated users run only 84 executables).",
+    "processes.distinct_cmdlines,cmdline_len": "measured: OpTC process creates.",
+    "lifetime": "measured: OpTC create -> terminate by host and pid (1 ms resolution).",
+    "perMachineHour.process_launch": "measured: LANL 2015 process starts per computer-hour; only the p99/p50 ratio is used.",
+    "platforms.win.processTree": "measured: OpTC children per (host, ppid).",
+    "linkage": "measured: OpTC events per (host, pid, hour), heartbeat excluded. dns_request assumed (p50 1, p99 8): neither dataset links DNS lookups to processes.",
+    "dns": "measured: LANL 2015 distinct resolved names (internal hosts, single-label, so registered domains = names).",
+    "network": "measured: OpTC outbound TCP and UDP flow starts, protocol mix, top destination ports, and distinct destinations. Inbound and ICMP flows dropped: ports were not measured for them.",
+    "fileWrites": "measured: OpTC file creates and writes by extension.",
+    "logonTypes": "measured: LANL 2015 logon events (domain-controller heavy: mostly network and service).",
+    "platformMix": "measured: both datasets cover Windows hosts only.",
+    "processes.executableProfiles": "Measured: deduplicated PROCESS CREATE by host/objectID; full empirical UTF-8 command byte-length histogram per executable. No raw commands included. This lab sample does not establish production frequencies."
+  },
+  "archetypes": [
+    {
+      "name": "public-windows",
+      "platformMix": {
+        "win": 1.0
+      },
+      "platforms": {
+        "win": {
+          "eventMix": {
+            "file_activity:3": 0.3757163320678458,
+            "module_activity:1": 0.24120361985460614,
+            "other:99": 0.1400332244627022,
+            "network_activity:1": 0.08915664112294178,
+            "file_activity:1": 0.05225357006990656,
+            "file_activity:4": 0.024602913943095526,
+            "file_activity:5": 0.018437237048828867,
+            "process_activity:4": 0.015639501581065002,
+            "win/registry_value_activity:3": 0.010988596747399626,
+            "network_activity:7": 0.01007046116490131,
+            "process_activity:1": 0.006953826315958227,
+            "process_activity:2": 0.00694776029512058,
+            "win/registry_value_activity:2": 0.0028960916627743033,
+            "scheduled_job_activity:6": 0.0015628669400997773,
+            "win/registry_value_activity:4": 0.0014701434787242984,
+            "dns_activity:1": 0.0012643320574469506,
+            "authentication:1": 0.0003331978588679592,
+            "scheduled_job_activity:2": 0.00021924332456071176,
+            "authentication:2": 0.0001702818706568374,
+            "scheduled_job_activity:1": 4.3762007471604524e-05,
+            "scheduled_job_activity:3": 3.639612502588891e-05
+          },
+          "processTree": {
+            "launches": 16049,
+            "parents": 5008,
+            "kids_p50": 1.0,
+            "kids_p90": 4.0,
+            "kids_p99": 61.93000000000029
+          }
+        }
+      },
+      "perMachineHour": {
+        "process_launch": {
+          "per_machine_p50": 22.0,
+          "per_machine_p90": 65.0,
+          "per_machine_p99": 378.0
+        }
+      },
+      "lifetime": {
+        "lifetime_ms_p50": 422.5,
+        "lifetime_ms_p90": 31534.0
+      },
+      "processes": {
+        "launches": 20329,
+        "distinct_basenames": 112,
+        "distinct_cmdlines": 1133,
+        "cmdline_len_p50": 55.0,
+        "cmdline_len_p99": 252.0,
+        "top10_share": 0.9078877036546431,
+        "top100_share": 0.9928126575460798,
+        "top1000_share": 1.0,
+        "vocabulary": [
+          [
+            "cmd.exe",
+            6314
+          ],
+          [
+            "conhost.exe",
+            5813
+          ],
+          [
+            "ping.exe",
+            2498
+          ],
+          [
+            "schtasks.exe",
+            696
+          ],
+          [
+            "reg.exe",
+            504
+          ],
+          [
+            "svchost.exe",
+            459
+          ],
+          [
+            "googleupdate.exe",
+            345
+          ],
+          [
+            "taskkill.exe",
+            264
+          ],
+          [
+            "searchprotocolhost.exe",
+            232
+          ],
+          [
+            "searchfilterhost.exe",
+            232
+          ],
+          [
+            "taskhostw.exe",
+            227
+          ],
+          [
+            "python.exe",
+            207
+          ],
+          [
+            "sppsvc.exe",
+            191
+          ],
+          [
+            "geckodriver.exe",
+            181
+          ],
+          [
+            "firefox.exe",
+            181
+          ],
+          [
+            "onedrivesetup.exe",
+            177
+          ],
+          [
+            "backgroundtaskhost.exe",
+            140
+          ],
+          [
+            "mpcmdrun.exe",
+            121
+          ],
+          [
+            "gpupdate.exe",
+            80
+          ],
+          [
+            "bcdedit.exe",
+            74
+          ],
+          [
+            "acrord32.exe",
+            68
+          ],
+          [
+            "sc.exe",
+            67
+          ],
+          [
+            "excel.exe",
+            61
+          ],
+          [
+            "powerpnt.exe",
+            61
+          ],
+          [
+            "winword.exe",
+            60
+          ],
+          [
+            "dsregcmd.exe",
+            59
+          ],
+          [
+            "ngen.exe",
+            51
+          ],
+          [
+            "msoia.exe",
+            43
+          ],
+          [
+            "trustedinstaller.exe",
+            42
+          ],
+          [
+            "tiworker.exe",
+            42
+          ],
+          [
+            "adobearm.exe",
+            39
+          ],
+          [
+            "logonui.exe",
+            36
+          ],
+          [
+            "wscript.exe",
+            36
+          ],
+          [
+            "mscorsvw.exe",
+            35
+          ],
+          [
+            "wermgr.exe",
+            28
+          ],
+          [
+            "compattelrunner.exe",
+            28
+          ],
+          [
+            "installagent.exe",
+            26
+          ],
+          [
+            "dllhost.exe",
+            24
+          ],
+          [
+            "splwow64.exe",
+            23
+          ],
+          [
+            "smartscreen.exe",
+            20
+          ],
+          [
+            "provtool.exe",
+            19
+          ],
+          [
+            "csrss.exe",
+            19
+          ],
+          [
+            "fontdrvhost.exe",
+            19
+          ],
+          [
+            "vmtoolsd.exe",
+            19
+          ],
+          [
+            "smss.exe",
+            18
+          ],
+          [
+            "winlogon.exe",
+            18
+          ],
+          [
+            "dwm.exe",
+            18
+          ],
+          [
+            "sihost.exe",
+            18
+          ],
+          [
+            "userinit.exe",
+            18
+          ],
+          [
+            "explorer.exe",
+            18
+          ],
+          [
+            "shellexperiencehost.exe",
+            18
+          ],
+          [
+            "searchui.exe",
+            18
+          ],
+          [
+            "runtimebroker.exe",
+            18
+          ],
+          [
+            "mobsync.exe",
+            18
+          ],
+          [
+            "mantra.exe",
+            18
+          ],
+          [
+            "msascuil.exe",
+            18
+          ],
+          [
+            "onedrive.exe",
+            18
+          ],
+          [
+            "runonce.exe",
+            18
+          ],
+          [
+            "reader_sl.exe",
+            18
+          ],
+          [
+            "shutdown.exe",
+            17
+          ],
+          [
+            "wsqmcons.exe",
+            16
+          ],
+          [
+            "ngentask.exe",
+            16
+          ],
+          [
+            "wmiprvse.exe",
+            13
+          ],
+          [
+            "appidcertstorecheck.exe",
+            11
+          ],
+          [
+            "appidpolicyconverter.exe",
+            9
+          ],
+          [
+            "devicecensus.exe",
+            8
+          ],
+          [
+            "usoclient.exe",
+            8
+          ],
+          [
+            "raserver.exe",
+            8
+          ],
+          [
+            "wuapihost.exe",
+            6
+          ],
+          [
+            "vssvc.exe",
+            6
+          ],
+          [
+            "skypehost.exe",
+            5
+          ],
+          [
+            "speechmodeldownload.exe",
+            4
+          ],
+          [
+            "apphostregistrationverifier.exe",
+            4
+          ],
+          [
+            "installagentuserbroker.exe",
+            4
+          ],
+          [
+            "sihclient.exe",
+            4
+          ],
+          [
+            "rundll32.exe",
+            4
+          ],
+          [
+            "disksnapshot.exe",
+            4
+          ],
+          [
+            "dstokenclean.exe",
+            4
+          ],
+          [
+            "dmclient.exe",
+            4
+          ],
+          [
+            "cleanmgr.exe",
+            4
+          ],
+          [
+            "defrag.exe",
+            3
+          ],
+          [
+            "werfault.exe",
+            2
+          ],
+          [
+            "gpscript.exe",
+            2
+          ],
+          [
+            "applicationframehost.exe",
+            2
+          ],
+          [
+            "winstore.app.exe",
+            2
+          ],
+          [
+            "coredpussvr.exe",
+            2
+          ],
+          [
+            "lpremove.exe",
+            1
+          ],
+          [
+            "tzsync.exe",
+            1
+          ],
+          [
+            "srtasks.exe",
+            1
+          ],
+          [
+            "system",
+            1
+          ],
+          [
+            "idle",
+            1
+          ],
+          [
+            "wininit.exe",
+            1
+          ],
+          [
+            "services.exe",
+            1
+          ],
+          [
+            "lsass.exe",
+            1
+          ],
+          [
+            "spoolsv.exe",
+            1
+          ],
+          [
+            "lwabeat.exe",
+            1
+          ],
+          [
+            "srvstart.exe",
+            1
+          ],
+          [
+            "securityhealthservice.exe",
+            1
+          ],
+          [
+            "vgauthservice.exe",
+            1
+          ],
+          [
+            "msmpeng.exe",
+            1
+          ],
+          [
+            "memcompression",
+            1
+          ],
+          [
+            "nissrv.exe",
+            1
+          ],
+          [
+            "msdtc.exe",
+            1
+          ],
+          [
+            "searchindexer.exe",
+            1
+          ],
+          [
+            "wmiapsrv.exe",
+            1
+          ],
+          [
+            "googlecrashhandler.exe",
+            1
+          ],
+          [
+            "googlecrashhandler64.exe",
+            1
+          ],
+          [
+            "powershell.exe",
+            1
+          ],
+          [
+            "cscript.exe",
+            1
+          ],
+          [
+            "wmiadap.exe",
+            1
+          ],
+          [
+            "onedrivestandaloneupdater.exe",
+            1
+          ],
+          [
+            "sdiagnhost.exe",
+            1
+          ]
+        ],
+        "executableProfiles": [
+          {
+            "name": "cmd.exe",
+            "count": 6314,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.3105907816419893,
+            "observedCommandLines": 6314,
+            "meanBytes": 69.89547038327527,
+            "p50Bytes": 65,
+            "p95Bytes": 83,
+            "p99Bytes": 177,
+            "maxBytes": 177,
+            "lengthHistogram": [
+              [
+                27,
+                17
+              ],
+              [
+                48,
+                8
+              ],
+              [
+                58,
+                18
+              ],
+              [
+                59,
+                59
+              ],
+              [
+                60,
+                69
+              ],
+              [
+                61,
+                68
+              ],
+              [
+                63,
+                36
+              ],
+              [
+                65,
+                5151
+              ],
+              [
+                66,
+                1
+              ],
+              [
+                71,
+                36
+              ],
+              [
+                72,
+                4
+              ],
+              [
+                77,
+                345
+              ],
+              [
+                78,
+                1
+              ],
+              [
+                79,
+                1
+              ],
+              [
+                80,
+                4
+              ],
+              [
+                81,
+                177
+              ],
+              [
+                82,
+                1
+              ],
+              [
+                83,
+                4
+              ],
+              [
+                84,
+                18
+              ],
+              [
+                85,
+                2
+              ],
+              [
+                86,
+                1
+              ],
+              [
+                87,
+                4
+              ],
+              [
+                88,
+                7
+              ],
+              [
+                90,
+                12
+              ],
+              [
+                93,
+                5
+              ],
+              [
+                96,
+                3
+              ],
+              [
+                100,
+                1
+              ],
+              [
+                107,
+                5
+              ],
+              [
+                108,
+                13
+              ],
+              [
+                116,
+                2
+              ],
+              [
+                117,
+                1
+              ],
+              [
+                118,
+                1
+              ],
+              [
+                119,
+                3
+              ],
+              [
+                120,
+                4
+              ],
+              [
+                121,
+                1
+              ],
+              [
+                122,
+                7
+              ],
+              [
+                123,
+                10
+              ],
+              [
+                124,
+                1
+              ],
+              [
+                125,
+                10
+              ],
+              [
+                126,
+                3
+              ],
+              [
+                127,
+                10
+              ],
+              [
+                128,
+                2
+              ],
+              [
+                129,
+                10
+              ],
+              [
+                131,
+                3
+              ],
+              [
+                132,
+                1
+              ],
+              [
+                135,
+                3
+              ],
+              [
+                177,
+                171
+              ]
+            ]
+          },
+          {
+            "name": "conhost.exe",
+            "count": 5813,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.2859461852525948,
+            "observedCommandLines": 5813,
+            "meanBytes": 54.98899019439188,
+            "p50Bytes": 55,
+            "p95Bytes": 55,
+            "p99Bytes": 55,
+            "maxBytes": 55,
+            "lengthHistogram": [
+              [
+                39,
+                4
+              ],
+              [
+                55,
+                5809
+              ]
+            ]
+          },
+          {
+            "name": "ping.exe",
+            "count": 2498,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.12287864626887697,
+            "observedCommandLines": 2498,
+            "meanBytes": 27.0,
+            "p50Bytes": 27,
+            "p95Bytes": 27,
+            "p99Bytes": 27,
+            "maxBytes": 27,
+            "lengthHistogram": [
+              [
+                27,
+                2498
+              ]
+            ]
+          },
+          {
+            "name": "schtasks.exe",
+            "count": 696,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.034236804564907276,
+            "observedCommandLines": 696,
+            "meanBytes": 70.90229885057471,
+            "p50Bytes": 49,
+            "p95Bytes": 145,
+            "p99Bytes": 145,
+            "maxBytes": 145,
+            "lengthHistogram": [
+              [
+                40,
+                4
+              ],
+              [
+                45,
+                342
+              ],
+              [
+                49,
+                171
+              ],
+              [
+                61,
+                4
+              ],
+              [
+                95,
+                4
+              ],
+              [
+                145,
+                171
+              ]
+            ]
+          },
+          {
+            "name": "reg.exe",
+            "count": 504,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.024792168822863888,
+            "observedCommandLines": 504,
+            "meanBytes": 123.60119047619048,
+            "p50Bytes": 118,
+            "p95Bytes": 141,
+            "p99Bytes": 227,
+            "maxBytes": 227,
+            "lengthHistogram": [
+              [
+                102,
+                18
+              ],
+              [
+                108,
+                18
+              ],
+              [
+                111,
+                36
+              ],
+              [
+                113,
+                54
+              ],
+              [
+                114,
+                5
+              ],
+              [
+                115,
+                21
+              ],
+              [
+                116,
+                5
+              ],
+              [
+                117,
+                54
+              ],
+              [
+                118,
+                41
+              ],
+              [
+                119,
+                18
+              ],
+              [
+                120,
+                18
+              ],
+              [
+                122,
+                18
+              ],
+              [
+                123,
+                18
+              ],
+              [
+                124,
+                18
+              ],
+              [
+                126,
+                54
+              ],
+              [
+                127,
+                18
+              ],
+              [
+                129,
+                18
+              ],
+              [
+                130,
+                18
+              ],
+              [
+                132,
+                18
+              ],
+              [
+                141,
+                18
+              ],
+              [
+                227,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "svchost.exe",
+            "count": 459,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.02257858232082247,
+            "observedCommandLines": 459,
+            "meanBytes": 42.15904139433551,
+            "p50Bytes": 41,
+            "p95Bytes": 51,
+            "p99Bytes": 64,
+            "maxBytes": 66,
+            "lengthHistogram": [
+              [
+                40,
+                5
+              ],
+              [
+                41,
+                398
+              ],
+              [
+                42,
+                1
+              ],
+              [
+                43,
+                1
+              ],
+              [
+                44,
+                3
+              ],
+              [
+                45,
+                1
+              ],
+              [
+                46,
+                2
+              ],
+              [
+                47,
+                19
+              ],
+              [
+                49,
+                2
+              ],
+              [
+                51,
+                18
+              ],
+              [
+                56,
+                1
+              ],
+              [
+                63,
+                1
+              ],
+              [
+                64,
+                5
+              ],
+              [
+                65,
+                1
+              ],
+              [
+                66,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "googleupdate.exe",
+            "count": 345,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.01697082984898421,
+            "observedCommandLines": 345,
+            "meanBytes": 70.37391304347825,
+            "p50Bytes": 60,
+            "p95Bytes": 84,
+            "p99Bytes": 84,
+            "maxBytes": 84,
+            "lengthHistogram": [
+              [
+                58,
+                22
+              ],
+              [
+                59,
+                3
+              ],
+              [
+                60,
+                151
+              ],
+              [
+                79,
+                86
+              ],
+              [
+                84,
+                83
+              ]
+            ]
+          },
+          {
+            "name": "taskkill.exe",
+            "count": 264,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.012986374145309657,
+            "observedCommandLines": 264,
+            "meanBytes": 35.0,
+            "p50Bytes": 29,
+            "p95Bytes": 58,
+            "p99Bytes": 64,
+            "maxBytes": 64,
+            "lengthHistogram": [
+              [
+                28,
+                69
+              ],
+              [
+                29,
+                127
+              ],
+              [
+                45,
+                3
+              ],
+              [
+                46,
+                1
+              ],
+              [
+                47,
+                1
+              ],
+              [
+                48,
+                4
+              ],
+              [
+                49,
+                6
+              ],
+              [
+                50,
+                1
+              ],
+              [
+                51,
+                4
+              ],
+              [
+                52,
+                18
+              ],
+              [
+                53,
+                2
+              ],
+              [
+                54,
+                1
+              ],
+              [
+                55,
+                4
+              ],
+              [
+                56,
+                7
+              ],
+              [
+                58,
+                12
+              ],
+              [
+                61,
+                1
+              ],
+              [
+                64,
+                3
+              ]
+            ]
+          },
+          {
+            "name": "searchprotocolhost.exe",
+            "count": 232,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.011412268188302425,
+            "observedCommandLines": 232,
+            "meanBytes": 309.92241379310343,
+            "p50Bytes": 310,
+            "p95Bytes": 310,
+            "p99Bytes": 310,
+            "maxBytes": 310,
+            "lengthHistogram": [
+              [
+                308,
+                9
+              ],
+              [
+                310,
+                223
+              ]
+            ]
+          },
+          {
+            "name": "searchfilterhost.exe",
+            "count": 232,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.011412268188302425,
+            "observedCommandLines": 232,
+            "meanBytes": 66.0,
+            "p50Bytes": 66,
+            "p95Bytes": 66,
+            "p99Bytes": 66,
+            "maxBytes": 66,
+            "lengthHistogram": [
+              [
+                66,
+                232
+              ]
+            ]
+          },
+          {
+            "name": "taskhostw.exe",
+            "count": 227,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.011166314132520045,
+            "observedCommandLines": 227,
+            "meanBytes": 25.334801762114537,
+            "p50Bytes": 18,
+            "p95Bytes": 52,
+            "p99Bytes": 82,
+            "maxBytes": 82,
+            "lengthHistogram": [
+              [
+                13,
+                92
+              ],
+              [
+                18,
+                22
+              ],
+              [
+                19,
+                4
+              ],
+              [
+                20,
+                20
+              ],
+              [
+                26,
+                2
+              ],
+              [
+                29,
+                43
+              ],
+              [
+                44,
+                18
+              ],
+              [
+                52,
+                18
+              ],
+              [
+                82,
+                8
+              ]
+            ]
+          },
+          {
+            "name": "python.exe",
+            "count": 207,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.010182497909390525,
+            "observedCommandLines": 207,
+            "meanBytes": 96.38164251207729,
+            "p50Bytes": 79,
+            "p95Bytes": 252,
+            "p99Bytes": 252,
+            "maxBytes": 252,
+            "lengthHistogram": [
+              [
+                77,
+                1
+              ],
+              [
+                79,
+                171
+              ],
+              [
+                115,
+                5
+              ],
+              [
+                116,
+                13
+              ],
+              [
+                251,
+                2
+              ],
+              [
+                252,
+                15
+              ]
+            ]
+          },
+          {
+            "name": "sppsvc.exe",
+            "count": 191,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00939544493088691,
+            "observedCommandLines": 191,
+            "meanBytes": 30.0,
+            "p50Bytes": 30,
+            "p95Bytes": 30,
+            "p99Bytes": 30,
+            "maxBytes": 30,
+            "lengthHistogram": [
+              [
+                30,
+                191
+              ]
+            ]
+          },
+          {
+            "name": "geckodriver.exe",
+            "count": 181,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00890353681932215,
+            "observedCommandLines": 181,
+            "meanBytes": 24.0,
+            "p50Bytes": 24,
+            "p95Bytes": 24,
+            "p99Bytes": 24,
+            "maxBytes": 24,
+            "lengthHistogram": [
+              [
+                24,
+                181
+              ]
+            ]
+          },
+          {
+            "name": "firefox.exe",
+            "count": 181,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00890353681932215,
+            "observedCommandLines": 181,
+            "meanBytes": 142.96132596685084,
+            "p50Bytes": 143,
+            "p95Bytes": 143,
+            "p99Bytes": 143,
+            "maxBytes": 143,
+            "lengthHistogram": [
+              [
+                142,
+                7
+              ],
+              [
+                143,
+                174
+              ]
+            ]
+          },
+          {
+            "name": "onedrivesetup.exe",
+            "count": 177,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.008706773574696246,
+            "observedCommandLines": 177,
+            "meanBytes": 88.33333333333333,
+            "p50Bytes": 74,
+            "p95Bytes": 142,
+            "p99Bytes": 142,
+            "maxBytes": 142,
+            "lengthHistogram": [
+              [
+                49,
+                59
+              ],
+              [
+                74,
+                59
+              ],
+              [
+                142,
+                59
+              ]
+            ]
+          },
+          {
+            "name": "backgroundtaskhost.exe",
+            "count": 140,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.006886713561906636,
+            "observedCommandLines": 140,
+            "meanBytes": 103.52857142857142,
+            "p50Bytes": 101,
+            "p95Bytes": 107,
+            "p99Bytes": 107,
+            "maxBytes": 107,
+            "lengthHistogram": [
+              [
+                101,
+                81
+              ],
+              [
+                107,
+                59
+              ]
+            ]
+          },
+          {
+            "name": "mpcmdrun.exe",
+            "count": 121,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.005952088149933593,
+            "observedCommandLines": 121,
+            "meanBytes": 103.36363636363636,
+            "p50Bytes": 102,
+            "p95Bytes": 129,
+            "p99Bytes": 129,
+            "maxBytes": 129,
+            "lengthHistogram": [
+              [
+                58,
+                8
+              ],
+              [
+                64,
+                4
+              ],
+              [
+                78,
+                4
+              ],
+              [
+                82,
+                4
+              ],
+              [
+                83,
+                4
+              ],
+              [
+                87,
+                4
+              ],
+              [
+                97,
+                3
+              ],
+              [
+                102,
+                32
+              ],
+              [
+                107,
+                4
+              ],
+              [
+                112,
+                14
+              ],
+              [
+                113,
+                4
+              ],
+              [
+                119,
+                18
+              ],
+              [
+                129,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "gpupdate.exe",
+            "count": 80,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.003935264892518078,
+            "observedCommandLines": 80,
+            "meanBytes": 25.85,
+            "p50Bytes": 25,
+            "p95Bytes": 29,
+            "p99Bytes": 29,
+            "maxBytes": 29,
+            "lengthHistogram": [
+              [
+                16,
+                8
+              ],
+              [
+                25,
+                37
+              ],
+              [
+                29,
+                35
+              ]
+            ]
+          },
+          {
+            "name": "bcdedit.exe",
+            "count": 74,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0036401200255792216,
+            "observedCommandLines": 74,
+            "meanBytes": 31.5,
+            "p50Bytes": 28,
+            "p95Bytes": 35,
+            "p99Bytes": 35,
+            "maxBytes": 35,
+            "lengthHistogram": [
+              [
+                28,
+                37
+              ],
+              [
+                35,
+                37
+              ]
+            ]
+          },
+          {
+            "name": "acrord32.exe",
+            "count": 68,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.003344975158640366,
+            "observedCommandLines": 68,
+            "meanBytes": 92.98529411764706,
+            "p50Bytes": 93,
+            "p95Bytes": 100,
+            "p99Bytes": 103,
+            "maxBytes": 103,
+            "lengthHistogram": [
+              [
+                84,
+                2
+              ],
+              [
+                85,
+                1
+              ],
+              [
+                86,
+                1
+              ],
+              [
+                87,
+                3
+              ],
+              [
+                88,
+                4
+              ],
+              [
+                89,
+                1
+              ],
+              [
+                90,
+                7
+              ],
+              [
+                91,
+                10
+              ],
+              [
+                92,
+                1
+              ],
+              [
+                93,
+                10
+              ],
+              [
+                94,
+                3
+              ],
+              [
+                95,
+                6
+              ],
+              [
+                96,
+                2
+              ],
+              [
+                97,
+                10
+              ],
+              [
+                99,
+                3
+              ],
+              [
+                100,
+                1
+              ],
+              [
+                103,
+                3
+              ]
+            ]
+          },
+          {
+            "name": "sc.exe",
+            "count": 67,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00329578434748389,
+            "observedCommandLines": 67,
+            "meanBytes": 37.3134328358209,
+            "p50Bytes": 36,
+            "p95Bytes": 53,
+            "p99Bytes": 53,
+            "maxBytes": 53,
+            "lengthHistogram": [
+              [
+                36,
+                59
+              ],
+              [
+                41,
+                4
+              ],
+              [
+                53,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "excel.exe",
+            "count": 61,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.003000639480545034,
+            "observedCommandLines": 61,
+            "meanBytes": 83.0,
+            "p50Bytes": 83,
+            "p95Bytes": 83,
+            "p99Bytes": 83,
+            "maxBytes": 83,
+            "lengthHistogram": [
+              [
+                83,
+                61
+              ]
+            ]
+          },
+          {
+            "name": "powerpnt.exe",
+            "count": 61,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.003000639480545034,
+            "observedCommandLines": 61,
+            "meanBytes": 86.0,
+            "p50Bytes": 86,
+            "p95Bytes": 86,
+            "p99Bytes": 86,
+            "maxBytes": 86,
+            "lengthHistogram": [
+              [
+                86,
+                61
+              ]
+            ]
+          },
+          {
+            "name": "winword.exe",
+            "count": 60,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0029514486693885582,
+            "observedCommandLines": 60,
+            "meanBytes": 85.0,
+            "p50Bytes": 85,
+            "p95Bytes": 85,
+            "p99Bytes": 85,
+            "maxBytes": 85,
+            "lengthHistogram": [
+              [
+                85,
+                60
+              ]
+            ]
+          },
+          {
+            "name": "dsregcmd.exe",
+            "count": 59,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0029022578582320823,
+            "observedCommandLines": 59,
+            "meanBytes": 32.0,
+            "p50Bytes": 32,
+            "p95Bytes": 32,
+            "p99Bytes": 32,
+            "maxBytes": 32,
+            "lengthHistogram": [
+              [
+                32,
+                59
+              ]
+            ]
+          },
+          {
+            "name": "ngen.exe",
+            "count": 51,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0025087313689802744,
+            "observedCommandLines": 51,
+            "meanBytes": 190.2941176470588,
+            "p50Bytes": 218,
+            "p95Bytes": 258,
+            "p99Bytes": 260,
+            "maxBytes": 260,
+            "lengthHistogram": [
+              [
+                98,
+                4
+              ],
+              [
+                100,
+                4
+              ],
+              [
+                107,
+                4
+              ],
+              [
+                109,
+                4
+              ],
+              [
+                212,
+                4
+              ],
+              [
+                214,
+                4
+              ],
+              [
+                218,
+                5
+              ],
+              [
+                219,
+                4
+              ],
+              [
+                229,
+                1
+              ],
+              [
+                231,
+                1
+              ],
+              [
+                232,
+                1
+              ],
+              [
+                235,
+                1
+              ],
+              [
+                238,
+                1
+              ],
+              [
+                240,
+                6
+              ],
+              [
+                243,
+                1
+              ],
+              [
+                244,
+                1
+              ],
+              [
+                253,
+                1
+              ],
+              [
+                257,
+                1
+              ],
+              [
+                258,
+                1
+              ],
+              [
+                259,
+                1
+              ],
+              [
+                260,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "msoia.exe",
+            "count": 43,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0021152048797284666,
+            "observedCommandLines": 43,
+            "meanBytes": 74.69767441860465,
+            "p50Bytes": 83,
+            "p95Bytes": 83,
+            "p99Bytes": 83,
+            "maxBytes": 83,
+            "lengthHistogram": [
+              [
+                66,
+                21
+              ],
+              [
+                83,
+                22
+              ]
+            ]
+          },
+          {
+            "name": "trustedinstaller.exe",
+            "count": 42,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0020660140685719907,
+            "observedCommandLines": 42,
+            "meanBytes": 41.0,
+            "p50Bytes": 41,
+            "p95Bytes": 41,
+            "p99Bytes": 41,
+            "maxBytes": 41,
+            "lengthHistogram": [
+              [
+                41,
+                42
+              ]
+            ]
+          },
+          {
+            "name": "tiworker.exe",
+            "count": 42,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0020660140685719907,
+            "observedCommandLines": 42,
+            "meanBytes": 135.0,
+            "p50Bytes": 135,
+            "p95Bytes": 135,
+            "p99Bytes": 135,
+            "maxBytes": 135,
+            "lengthHistogram": [
+              [
+                135,
+                42
+              ]
+            ]
+          },
+          {
+            "name": "adobearm.exe",
+            "count": 39,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0019184416351025629,
+            "observedCommandLines": 39,
+            "meanBytes": 84.38461538461539,
+            "p50Bytes": 101,
+            "p95Bytes": 101,
+            "p99Bytes": 101,
+            "maxBytes": 101,
+            "lengthHistogram": [
+              [
+                65,
+                18
+              ],
+              [
+                101,
+                21
+              ]
+            ]
+          },
+          {
+            "name": "logonui.exe",
+            "count": 36,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0017708692016331349,
+            "observedCommandLines": 36,
+            "meanBytes": 62.0,
+            "p50Bytes": 62,
+            "p95Bytes": 62,
+            "p99Bytes": 62,
+            "maxBytes": 62,
+            "lengthHistogram": [
+              [
+                62,
+                36
+              ]
+            ]
+          },
+          {
+            "name": "wscript.exe",
+            "count": 36,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0017708692016331349,
+            "observedCommandLines": 36,
+            "meanBytes": 96.0,
+            "p50Bytes": 96,
+            "p95Bytes": 96,
+            "p99Bytes": 96,
+            "maxBytes": 96,
+            "lengthHistogram": [
+              [
+                96,
+                36
+              ]
+            ]
+          },
+          {
+            "name": "mscorsvw.exe",
+            "count": 35,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.001721678390476659,
+            "observedCommandLines": 35,
+            "meanBytes": 153.71428571428572,
+            "p50Bytes": 154,
+            "p95Bytes": 154,
+            "p99Bytes": 154,
+            "maxBytes": 154,
+            "lengthHistogram": [
+              [
+                152,
+                5
+              ],
+              [
+                154,
+                30
+              ]
+            ]
+          },
+          {
+            "name": "wermgr.exe",
+            "count": 28,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0013773427123813273,
+            "observedCommandLines": 28,
+            "meanBytes": 36.392857142857146,
+            "p50Bytes": 38,
+            "p95Bytes": 38,
+            "p99Bytes": 38,
+            "maxBytes": 38,
+            "lengthHistogram": [
+              [
+                23,
+                3
+              ],
+              [
+                38,
+                25
+              ]
+            ]
+          },
+          {
+            "name": "compattelrunner.exe",
+            "count": 28,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0013773427123813273,
+            "observedCommandLines": 28,
+            "meanBytes": 88.28571428571429,
+            "p50Bytes": 97,
+            "p95Bytes": 138,
+            "p99Bytes": 138,
+            "maxBytes": 138,
+            "lengthHistogram": [
+              [
+                39,
+                5
+              ],
+              [
+                52,
+                4
+              ],
+              [
+                91,
+                4
+              ],
+              [
+                97,
+                5
+              ],
+              [
+                106,
+                5
+              ],
+              [
+                138,
+                5
+              ]
+            ]
+          },
+          {
+            "name": "installagent.exe",
+            "count": 26,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0012789610900683752,
+            "observedCommandLines": 26,
+            "meanBytes": 47.0,
+            "p50Bytes": 47,
+            "p95Bytes": 47,
+            "p99Bytes": 47,
+            "maxBytes": 47,
+            "lengthHistogram": [
+              [
+                47,
+                26
+              ]
+            ]
+          },
+          {
+            "name": "dllhost.exe",
+            "count": 24,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0011805794677554233,
+            "observedCommandLines": 24,
+            "meanBytes": 81.0,
+            "p50Bytes": 81,
+            "p95Bytes": 81,
+            "p99Bytes": 81,
+            "maxBytes": 81,
+            "lengthHistogram": [
+              [
+                81,
+                24
+              ]
+            ]
+          },
+          {
+            "name": "splwow64.exe",
+            "count": 23,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0011313886565989474,
+            "observedCommandLines": 23,
+            "meanBytes": 28.0,
+            "p50Bytes": 28,
+            "p95Bytes": 28,
+            "p99Bytes": 28,
+            "maxBytes": 28,
+            "lengthHistogram": [
+              [
+                28,
+                23
+              ]
+            ]
+          },
+          {
+            "name": "smartscreen.exe",
+            "count": 20,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0009838162231295194,
+            "observedCommandLines": 20,
+            "meanBytes": 46.0,
+            "p50Bytes": 46,
+            "p95Bytes": 46,
+            "p99Bytes": 46,
+            "maxBytes": 46,
+            "lengthHistogram": [
+              [
+                46,
+                20
+              ]
+            ]
+          },
+          {
+            "name": "provtool.exe",
+            "count": 19,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0009346254119730435,
+            "observedCommandLines": 19,
+            "meanBytes": 62.0,
+            "p50Bytes": 62,
+            "p95Bytes": 62,
+            "p99Bytes": 62,
+            "maxBytes": 62,
+            "lengthHistogram": [
+              [
+                62,
+                19
+              ]
+            ]
+          },
+          {
+            "name": "csrss.exe",
+            "count": 19,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0009346254119730435,
+            "observedCommandLines": 19,
+            "meanBytes": 244.0,
+            "p50Bytes": 244,
+            "p95Bytes": 244,
+            "p99Bytes": 244,
+            "maxBytes": 244,
+            "lengthHistogram": [
+              [
+                244,
+                19
+              ]
+            ]
+          },
+          {
+            "name": "fontdrvhost.exe",
+            "count": 19,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0009346254119730435,
+            "observedCommandLines": 19,
+            "meanBytes": 17.0,
+            "p50Bytes": 17,
+            "p95Bytes": 17,
+            "p99Bytes": 17,
+            "maxBytes": 17,
+            "lengthHistogram": [
+              [
+                17,
+                19
+              ]
+            ]
+          },
+          {
+            "name": "vmtoolsd.exe",
+            "count": 19,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0009346254119730435,
+            "observedCommandLines": 19,
+            "meanBytes": 59.526315789473685,
+            "p50Bytes": 60,
+            "p95Bytes": 60,
+            "p99Bytes": 60,
+            "maxBytes": 60,
+            "lengthHistogram": [
+              [
+                51,
+                1
+              ],
+              [
+                60,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "smss.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 46.94444444444444,
+            "p50Bytes": 48,
+            "p95Bytes": 48,
+            "p99Bytes": 48,
+            "maxBytes": 48,
+            "lengthHistogram": [
+              [
+                29,
+                1
+              ],
+              [
+                48,
+                17
+              ]
+            ]
+          },
+          {
+            "name": "winlogon.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 12.0,
+            "p50Bytes": 12,
+            "p95Bytes": 12,
+            "p99Bytes": 12,
+            "maxBytes": 12,
+            "lengthHistogram": [
+              [
+                12,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "dwm.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 9.0,
+            "p50Bytes": 9,
+            "p95Bytes": 9,
+            "p99Bytes": 9,
+            "maxBytes": 9,
+            "lengthHistogram": [
+              [
+                9,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "sihost.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 10.0,
+            "p50Bytes": 10,
+            "p95Bytes": 10,
+            "p99Bytes": 10,
+            "maxBytes": 10,
+            "lengthHistogram": [
+              [
+                10,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "userinit.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 32.0,
+            "p50Bytes": 32,
+            "p95Bytes": 32,
+            "p99Bytes": 32,
+            "maxBytes": 32,
+            "lengthHistogram": [
+              [
+                32,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "explorer.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 23.0,
+            "p50Bytes": 23,
+            "p95Bytes": 23,
+            "p99Bytes": 23,
+            "maxBytes": 23,
+            "lengthHistogram": [
+              [
+                23,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "shellexperiencehost.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 138.0,
+            "p50Bytes": 138,
+            "p95Bytes": 138,
+            "p99Bytes": 138,
+            "maxBytes": 138,
+            "lengthHistogram": [
+              [
+                138,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "searchui.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 139.0,
+            "p50Bytes": 139,
+            "p95Bytes": 139,
+            "p99Bytes": 139,
+            "maxBytes": 139,
+            "lengthHistogram": [
+              [
+                139,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "runtimebroker.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 48.0,
+            "p50Bytes": 48,
+            "p95Bytes": 48,
+            "p99Bytes": 48,
+            "maxBytes": 48,
+            "lengthHistogram": [
+              [
+                48,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "mobsync.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 42.0,
+            "p50Bytes": 42,
+            "p95Bytes": 42,
+            "p99Bytes": 42,
+            "maxBytes": 42,
+            "lengthHistogram": [
+              [
+                42,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "mantra.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 77.72222222222223,
+            "p50Bytes": 78,
+            "p95Bytes": 78,
+            "p99Bytes": 78,
+            "maxBytes": 78,
+            "lengthHistogram": [
+              [
+                77,
+                5
+              ],
+              [
+                78,
+                13
+              ]
+            ]
+          },
+          {
+            "name": "msascuil.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 49.0,
+            "p50Bytes": 49,
+            "p95Bytes": 49,
+            "p99Bytes": 49,
+            "maxBytes": 49,
+            "lengthHistogram": [
+              [
+                49,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "onedrive.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 77.83333333333333,
+            "p50Bytes": 78,
+            "p95Bytes": 80,
+            "p99Bytes": 80,
+            "maxBytes": 80,
+            "lengthHistogram": [
+              [
+                76,
+                5
+              ],
+              [
+                77,
+                3
+              ],
+              [
+                78,
+                5
+              ],
+              [
+                80,
+                5
+              ]
+            ]
+          },
+          {
+            "name": "runonce.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 40.0,
+            "p50Bytes": 40,
+            "p95Bytes": 40,
+            "p99Bytes": 40,
+            "maxBytes": 40,
+            "lengthHistogram": [
+              [
+                40,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "reader_sl.exe",
+            "count": 18,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008854346008165674,
+            "observedCommandLines": 18,
+            "meanBytes": 63.0,
+            "p50Bytes": 63,
+            "p95Bytes": 63,
+            "p99Bytes": 63,
+            "maxBytes": 63,
+            "lengthHistogram": [
+              [
+                63,
+                18
+              ]
+            ]
+          },
+          {
+            "name": "shutdown.exe",
+            "count": 17,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0008362437896600915,
+            "observedCommandLines": 17,
+            "meanBytes": 16.0,
+            "p50Bytes": 16,
+            "p95Bytes": 16,
+            "p99Bytes": 16,
+            "maxBytes": 16,
+            "lengthHistogram": [
+              [
+                16,
+                17
+              ]
+            ]
+          },
+          {
+            "name": "wsqmcons.exe",
+            "count": 16,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0007870529785036155,
+            "observedCommandLines": 16,
+            "meanBytes": 32.0,
+            "p50Bytes": 32,
+            "p95Bytes": 32,
+            "p99Bytes": 32,
+            "maxBytes": 32,
+            "lengthHistogram": [
+              [
+                32,
+                16
+              ]
+            ]
+          },
+          {
+            "name": "ngentask.exe",
+            "count": 16,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0007870529785036155,
+            "observedCommandLines": 16,
+            "meanBytes": 83.0,
+            "p50Bytes": 78,
+            "p95Bytes": 90,
+            "p99Bytes": 90,
+            "maxBytes": 90,
+            "lengthHistogram": [
+              [
+                76,
+                4
+              ],
+              [
+                78,
+                4
+              ],
+              [
+                88,
+                4
+              ],
+              [
+                90,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "wmiprvse.exe",
+            "count": 13,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0006394805450341876,
+            "observedCommandLines": 13,
+            "meanBytes": 48.69230769230769,
+            "p50Bytes": 48,
+            "p95Bytes": 57,
+            "p99Bytes": 57,
+            "maxBytes": 57,
+            "lengthHistogram": [
+              [
+                48,
+                12
+              ],
+              [
+                57,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "appidcertstorecheck.exe",
+            "count": 11,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0005410989227212356,
+            "observedCommandLines": 11,
+            "meanBytes": 43.0,
+            "p50Bytes": 43,
+            "p95Bytes": 43,
+            "p99Bytes": 43,
+            "maxBytes": 43,
+            "lengthHistogram": [
+              [
+                43,
+                11
+              ]
+            ]
+          },
+          {
+            "name": "appidpolicyconverter.exe",
+            "count": 9,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.0004427173004082837,
+            "observedCommandLines": 9,
+            "meanBytes": 44.0,
+            "p50Bytes": 44,
+            "p95Bytes": 44,
+            "p99Bytes": 44,
+            "maxBytes": 44,
+            "lengthHistogram": [
+              [
+                44,
+                9
+              ]
+            ]
+          },
+          {
+            "name": "devicecensus.exe",
+            "count": 8,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00039352648925180774,
+            "observedCommandLines": 8,
+            "meanBytes": 40.0,
+            "p50Bytes": 36,
+            "p95Bytes": 44,
+            "p99Bytes": 44,
+            "maxBytes": 44,
+            "lengthHistogram": [
+              [
+                36,
+                4
+              ],
+              [
+                44,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "usoclient.exe",
+            "count": 8,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00039352648925180774,
+            "observedCommandLines": 8,
+            "meanBytes": 46.0,
+            "p50Bytes": 43,
+            "p95Bytes": 49,
+            "p99Bytes": 49,
+            "maxBytes": 49,
+            "lengthHistogram": [
+              [
+                43,
+                4
+              ],
+              [
+                49,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "raserver.exe",
+            "count": 8,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00039352648925180774,
+            "observedCommandLines": 8,
+            "meanBytes": 47.0,
+            "p50Bytes": 47,
+            "p95Bytes": 47,
+            "p99Bytes": 47,
+            "maxBytes": 47,
+            "lengthHistogram": [
+              [
+                47,
+                8
+              ]
+            ]
+          },
+          {
+            "name": "wuapihost.exe",
+            "count": 6,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00029514486693885583,
+            "observedCommandLines": 6,
+            "meanBytes": 44.0,
+            "p50Bytes": 44,
+            "p95Bytes": 44,
+            "p99Bytes": 44,
+            "maxBytes": 44,
+            "lengthHistogram": [
+              [
+                44,
+                6
+              ]
+            ]
+          },
+          {
+            "name": "vssvc.exe",
+            "count": 6,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00029514486693885583,
+            "observedCommandLines": 6,
+            "meanBytes": 29.0,
+            "p50Bytes": 29,
+            "p95Bytes": 29,
+            "p99Bytes": 29,
+            "maxBytes": 29,
+            "lengthHistogram": [
+              [
+                29,
+                6
+              ]
+            ]
+          },
+          {
+            "name": "skypehost.exe",
+            "count": 5,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00024595405578237985,
+            "observedCommandLines": 5,
+            "meanBytes": 128.0,
+            "p50Bytes": 128,
+            "p95Bytes": 128,
+            "p99Bytes": 128,
+            "maxBytes": 128,
+            "lengthHistogram": [
+              [
+                128,
+                5
+              ]
+            ]
+          },
+          {
+            "name": "speechmodeldownload.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 65.0,
+            "p50Bytes": 65,
+            "p95Bytes": 65,
+            "p99Bytes": 65,
+            "maxBytes": 65,
+            "lengthHistogram": [
+              [
+                65,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "apphostregistrationverifier.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 51.0,
+            "p50Bytes": 51,
+            "p95Bytes": 51,
+            "p99Bytes": 51,
+            "maxBytes": 51,
+            "lengthHistogram": [
+              [
+                51,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "installagentuserbroker.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 57.0,
+            "p50Bytes": 57,
+            "p95Bytes": 57,
+            "p99Bytes": 57,
+            "maxBytes": 57,
+            "lengthHistogram": [
+              [
+                57,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "sihclient.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 33.0,
+            "p50Bytes": 33,
+            "p95Bytes": 33,
+            "p99Bytes": 33,
+            "maxBytes": 33,
+            "lengthHistogram": [
+              [
+                33,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "rundll32.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 62.25,
+            "p50Bytes": 59,
+            "p95Bytes": 72,
+            "p99Bytes": 72,
+            "maxBytes": 72,
+            "lengthHistogram": [
+              [
+                59,
+                3
+              ],
+              [
+                72,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "disksnapshot.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 39.0,
+            "p50Bytes": 39,
+            "p95Bytes": 39,
+            "p99Bytes": 39,
+            "maxBytes": 39,
+            "lengthHistogram": [
+              [
+                39,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "dstokenclean.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 36.0,
+            "p50Bytes": 36,
+            "p95Bytes": 36,
+            "p99Bytes": 36,
+            "maxBytes": 36,
+            "lengthHistogram": [
+              [
+                36,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "dmclient.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 32.0,
+            "p50Bytes": 32,
+            "p95Bytes": 32,
+            "p99Bytes": 32,
+            "maxBytes": 32,
+            "lengthHistogram": [
+              [
+                32,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "cleanmgr.exe",
+            "count": 4,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00019676324462590387,
+            "observedCommandLines": 4,
+            "meanBytes": 49.0,
+            "p50Bytes": 49,
+            "p95Bytes": 49,
+            "p99Bytes": 49,
+            "maxBytes": 49,
+            "lengthHistogram": [
+              [
+                49,
+                4
+              ]
+            ]
+          },
+          {
+            "name": "defrag.exe",
+            "count": 3,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 0.00014757243346942792,
+            "observedCommandLines": 3,
+            "meanBytes": 65.0,
+            "p50Bytes": 65,
+            "p95Bytes": 65,
+            "p99Bytes": 65,
+            "maxBytes": 65,
+            "lengthHistogram": [
+              [
+                65,
+                3
+              ]
+            ]
+          },
+          {
+            "name": "werfault.exe",
+            "count": 2,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 9.838162231295194e-05,
+            "observedCommandLines": 2,
+            "meanBytes": 51.0,
+            "p50Bytes": 51,
+            "p95Bytes": 51,
+            "p99Bytes": 51,
+            "maxBytes": 51,
+            "lengthHistogram": [
+              [
+                51,
+                2
+              ]
+            ]
+          },
+          {
+            "name": "gpscript.exe",
+            "count": 2,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 9.838162231295194e-05,
+            "observedCommandLines": 2,
+            "meanBytes": 21.5,
+            "p50Bytes": 21,
+            "p95Bytes": 22,
+            "p99Bytes": 22,
+            "maxBytes": 22,
+            "lengthHistogram": [
+              [
+                21,
+                1
+              ],
+              [
+                22,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "applicationframehost.exe",
+            "count": 2,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 9.838162231295194e-05,
+            "observedCommandLines": 2,
+            "meanBytes": 55.0,
+            "p50Bytes": 55,
+            "p95Bytes": 55,
+            "p99Bytes": 55,
+            "maxBytes": 55,
+            "lengthHistogram": [
+              [
+                55,
+                2
+              ]
+            ]
+          },
+          {
+            "name": "winstore.app.exe",
+            "count": 2,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 9.838162231295194e-05,
+            "observedCommandLines": 2,
+            "meanBytes": 162.0,
+            "p50Bytes": 162,
+            "p95Bytes": 162,
+            "p99Bytes": 162,
+            "maxBytes": 162,
+            "lengthHistogram": [
+              [
+                162,
+                2
+              ]
+            ]
+          },
+          {
+            "name": "coredpussvr.exe",
+            "count": 2,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 9.838162231295194e-05,
+            "observedCommandLines": 2,
+            "meanBytes": 46.0,
+            "p50Bytes": 46,
+            "p95Bytes": 46,
+            "p99Bytes": 46,
+            "maxBytes": 46,
+            "lengthHistogram": [
+              [
+                46,
+                2
+              ]
+            ]
+          },
+          {
+            "name": "lpremove.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 32.0,
+            "p50Bytes": 32,
+            "p95Bytes": 32,
+            "p99Bytes": 32,
+            "maxBytes": 32,
+            "lengthHistogram": [
+              [
+                32,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "tzsync.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 30.0,
+            "p50Bytes": 30,
+            "p95Bytes": 30,
+            "p99Bytes": 30,
+            "maxBytes": 30,
+            "lengthHistogram": [
+              [
+                30,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "srtasks.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 59.0,
+            "p50Bytes": 59,
+            "p95Bytes": 59,
+            "p99Bytes": 59,
+            "maxBytes": 59,
+            "lengthHistogram": [
+              [
+                59,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "system",
+            "count": 1,
+            "missingCommandLines": 1,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 0,
+            "meanBytes": null,
+            "p50Bytes": null,
+            "p95Bytes": null,
+            "p99Bytes": null,
+            "maxBytes": null,
+            "lengthHistogram": []
+          },
+          {
+            "name": "idle",
+            "count": 1,
+            "missingCommandLines": 1,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 0,
+            "meanBytes": null,
+            "p50Bytes": null,
+            "p95Bytes": null,
+            "p99Bytes": null,
+            "maxBytes": null,
+            "lengthHistogram": []
+          },
+          {
+            "name": "wininit.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 11.0,
+            "p50Bytes": 11,
+            "p95Bytes": 11,
+            "p99Bytes": 11,
+            "maxBytes": 11,
+            "lengthHistogram": [
+              [
+                11,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "services.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 32.0,
+            "p50Bytes": 32,
+            "p95Bytes": 32,
+            "p99Bytes": 32,
+            "maxBytes": 32,
+            "lengthHistogram": [
+              [
+                32,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "lsass.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 29.0,
+            "p50Bytes": 29,
+            "p95Bytes": 29,
+            "p99Bytes": 29,
+            "maxBytes": 29,
+            "lengthHistogram": [
+              [
+                29,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "spoolsv.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 31.0,
+            "p50Bytes": 31,
+            "p95Bytes": 31,
+            "p99Bytes": 31,
+            "maxBytes": 31,
+            "lengthHistogram": [
+              [
+                31,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "lwabeat.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 117.0,
+            "p50Bytes": 117,
+            "p95Bytes": 117,
+            "p99Bytes": 117,
+            "maxBytes": 117,
+            "lengthHistogram": [
+              [
+                117,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "srvstart.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 94.0,
+            "p50Bytes": 94,
+            "p95Bytes": 94,
+            "p99Bytes": 94,
+            "maxBytes": 94,
+            "lengthHistogram": [
+              [
+                94,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "securityhealthservice.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 45.0,
+            "p50Bytes": 45,
+            "p95Bytes": 45,
+            "p99Bytes": 45,
+            "maxBytes": 45,
+            "lengthHistogram": [
+              [
+                45,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "vgauthservice.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 70.0,
+            "p50Bytes": 70,
+            "p95Bytes": 70,
+            "p99Bytes": 70,
+            "maxBytes": 70,
+            "lengthHistogram": [
+              [
+                70,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "msmpeng.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 47.0,
+            "p50Bytes": 47,
+            "p95Bytes": 47,
+            "p99Bytes": 47,
+            "maxBytes": 47,
+            "lengthHistogram": [
+              [
+                47,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "memcompression",
+            "count": 1,
+            "missingCommandLines": 1,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 0,
+            "meanBytes": null,
+            "p50Bytes": null,
+            "p95Bytes": null,
+            "p99Bytes": null,
+            "maxBytes": null,
+            "lengthHistogram": []
+          },
+          {
+            "name": "nissrv.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 46.0,
+            "p50Bytes": 46,
+            "p95Bytes": 46,
+            "p99Bytes": 46,
+            "maxBytes": 46,
+            "lengthHistogram": [
+              [
+                46,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "msdtc.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 29.0,
+            "p50Bytes": 29,
+            "p95Bytes": 29,
+            "p99Bytes": 29,
+            "maxBytes": 29,
+            "lengthHistogram": [
+              [
+                29,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "searchindexer.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 48.0,
+            "p50Bytes": 48,
+            "p95Bytes": 48,
+            "p99Bytes": 48,
+            "maxBytes": 48,
+            "lengthHistogram": [
+              [
+                48,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "wmiapsrv.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 37.0,
+            "p50Bytes": 37,
+            "p95Bytes": 37,
+            "p99Bytes": 37,
+            "maxBytes": 37,
+            "lengthHistogram": [
+              [
+                37,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "googlecrashhandler.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 70.0,
+            "p50Bytes": 70,
+            "p95Bytes": 70,
+            "p99Bytes": 70,
+            "maxBytes": 70,
+            "lengthHistogram": [
+              [
+                70,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "googlecrashhandler64.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 72.0,
+            "p50Bytes": 72,
+            "p95Bytes": 72,
+            "p99Bytes": 72,
+            "maxBytes": 72,
+            "lengthHistogram": [
+              [
+                72,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "powershell.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 43.0,
+            "p50Bytes": 43,
+            "p95Bytes": 43,
+            "p99Bytes": 43,
+            "maxBytes": 43,
+            "lengthHistogram": [
+              [
+                43,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "cscript.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 85.0,
+            "p50Bytes": 85,
+            "p95Bytes": 85,
+            "p99Bytes": 85,
+            "maxBytes": 85,
+            "lengthHistogram": [
+              [
+                85,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "wmiadap.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 20.0,
+            "p50Bytes": 20,
+            "p95Bytes": 20,
+            "p99Bytes": 20,
+            "maxBytes": 20,
+            "lengthHistogram": [
+              [
+                20,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "onedrivestandaloneupdater.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 80.0,
+            "p50Bytes": 80,
+            "p95Bytes": 80,
+            "p99Bytes": 80,
+            "maxBytes": 80,
+            "lengthHistogram": [
+              [
+                80,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "sdiagnhost.exe",
+            "count": 1,
+            "missingCommandLines": 0,
+            "emptyCommandLines": 0,
+            "share": 4.919081115647597e-05,
+            "observedCommandLines": 1,
+            "meanBytes": 45.0,
+            "p50Bytes": 45,
+            "p95Bytes": 45,
+            "p99Bytes": 45,
+            "maxBytes": 45,
+            "lengthHistogram": [
+              [
+                45,
+                1
+              ]
+            ]
+          }
+        ]
+      },
+      "linkage": {
+        "dns_request": {
+          "events_per_process_p50": 1,
+          "events_per_process_p99": 8
+        },
+        "network_connection": {
+          "events_per_process_p50": 27.0,
+          "events_per_process_p99": 2659.2800000000007
+        },
+        "file_write": {
+          "events_per_process_p50": 8.0,
+          "events_per_process_p99": 2234.0
+        }
+      },
+      "dns": {
+        "distinct_domains": 13776,
+        "distinct_registered_domains": 13776
+      },
+      "network": [
+        {
+          "protocol": 6,
+          "connectiondirection": 0,
+          "connections": 141138,
+          "distinct_remote_ips": 83,
+          "distinct_remote_ports": 494,
+          "topRemotePorts": {
+            "443": 87356,
+            "80": 6356,
+            "58859": 3429,
+            "49629": 3196,
+            "50958": 2645,
+            "51577": 2058,
+            "52392": 1802,
+            "56047": 1662,
+            "62293": 1629,
+            "55488": 1602,
+            "52662": 1294,
+            "389": 1234,
+            "65459": 1204,
+            "50806": 1100,
+            "60951": 1007,
+            "62024": 862,
+            "49496": 854,
+            "55369": 829,
+            "53979": 767,
+            "57241": 764,
+            "50472": 737,
+            "65152": 683,
+            "58348": 674,
+            "60466": 613,
+            "135": 594,
+            "54856": 534,
+            "55608": 506,
+            "55929": 480,
+            "54540": 456,
+            "52344": 449,
+            "49317": 434,
+            "88": 415,
+            "49158": 405,
+            "49941": 370,
+            "55437": 356
+          }
+        },
+        {
+          "protocol": 17,
+          "connectiondirection": 0,
+          "connections": 13077,
+          "distinct_remote_ips": 148,
+          "distinct_remote_ports": 175,
+          "topRemotePorts": {
+            "53": 10427,
+            "5355": 776,
+            "389": 411,
+            "138": 399
+          }
+        }
+      ],
+      "fileWrites": {
+        "log": {
+          "writes": 75377,
+          "distinct_paths": 530
+        },
+        "new": {
+          "writes": 62011,
+          "distinct_paths": 4
+        },
+        "evtx": {
+          "writes": 31632,
+          "distinct_paths": 130
+        },
+        "tmp": {
+          "writes": 13719,
+          "distinct_paths": 4471
+        },
+        "pf": {
+          "writes": 10722,
+          "distinct_paths": 66
+        },
+        "js": {
+          "writes": 7061,
+          "distinct_paths": 1096
+        },
+        "etl": {
+          "writes": 5842,
+          "distinct_paths": 346
+        },
+        "xml": {
+          "writes": 5488,
+          "distinct_paths": 413
+        },
+        "pset": {
+          "writes": 4920,
+          "distinct_paths": 1858
+        },
+        "sqlite": {
+          "writes": 4900,
+          "distinct_paths": 1219
+        },
+        "sbstore": {
+          "writes": 4219,
+          "distinct_paths": 1852
+        },
+        "dat": {
+          "writes": 3763,
+          "distinct_paths": 487
+        },
+        "ini": {
+          "writes": 3413,
+          "distinct_paths": 451
+        },
+        "yml": {
+          "writes": 2967,
+          "distinct_paths": 1
+        },
+        "jpg": {
+          "writes": 2942,
+          "distinct_paths": 915
+        },
+        "aodl": {
+          "writes": 2906,
+          "distinct_paths": 82
+        },
+        "db": {
+          "writes": 2704,
+          "distinct_paths": 1159
+        },
+        "lnk": {
+          "writes": 2161,
+          "distinct_paths": 296
+        },
+        "sqm": {
+          "writes": 1970,
+          "distinct_paths": 24
+        },
+        "log1": {
+          "writes": 1829,
+          "distinct_paths": 241
+        },
+        "log2": {
+          "writes": 1638,
+          "distinct_paths": 104
+        },
+        "txt": {
+          "writes": 1408,
+          "distinct_paths": 566
+        },
+        "jfm": {
+          "writes": 1263,
+          "distinct_paths": 103
+        },
+        "bin": {
+          "writes": 1236,
+          "distinct_paths": 83
+        },
+        "rdf": {
+          "writes": 1187,
+          "distinct_paths": 315
+        },
+        "chk": {
+          "writes": 1157,
+          "distinct_paths": 105
+        },
+        "inf": {
+          "writes": 969,
+          "distinct_paths": 10
+        },
+        "pol": {
+          "writes": 801,
+          "distinct_paths": 8
+        },
+        "csv": {
+          "writes": 735,
+          "distinct_paths": 5
+        },
+        "edb": {
+          "writes": 615,
+          "distinct_paths": 47
+        },
+        "sys": {
+          "writes": 545,
+          "distinct_paths": 1
+        },
+        "metadata": {
+          "writes": 513,
+          "distinct_paths": 194
+        },
+        "json": {
+          "writes": 508,
+          "distinct_paths": 438
+        },
+        "lock": {
+          "writes": 458,
+          "distinct_paths": 251
+        },
+        "rslc": {
+          "writes": 432,
+          "distinct_paths": 148
+        },
+        "cmtx": {
+          "writes": 400,
+          "distinct_paths": 4
+        },
+        "little": {
+          "writes": 329,
+          "distinct_paths": 89
+        },
+        "guard": {
+          "writes": 316,
+          "distinct_paths": 205
+        },
+        "rbs": {
+          "writes": 287,
+          "distinct_paths": 6
+        },
+        "docx": {
+          "writes": 250,
+          "distinct_paths": 71
+        },
+        "jpeg": {
+          "writes": 231,
+          "distinct_paths": 75
+        },
+        "pptx": {
+          "writes": 217,
+          "distinct_paths": 105
+        },
+        "ps1": {
+          "writes": 203,
+          "distinct_paths": 2
+        },
+        "ftl": {
+          "writes": 196,
+          "distinct_paths": 3
+        },
+        "pdf": {
+          "writes": 190,
+          "distinct_paths": 55
+        },
+        "mozlz4": {
+          "writes": 173,
+          "distinct_paths": 163
+        },
+        "png": {
+          "writes": 172,
+          "distinct_paths": 49
+        },
+        "xlsx": {
+          "writes": 156,
+          "distinct_paths": 68
+        },
+        "files": {
+          "writes": 118,
+          "distinct_paths": 115
+        },
+        "jsonlz4": {
+          "writes": 115,
+          "distinct_paths": 100
+        },
+        "003": {
+          "writes": 108,
+          "distinct_paths": 1
+        },
+        "hit": {
+          "writes": 100,
+          "distinct_paths": 3
+        },
+        "exe": {
+          "writes": 94,
+          "distinct_paths": 92
+        },
+        "word": {
+          "writes": 85,
+          "distinct_paths": 31
+        },
+        "srd": {
+          "writes": 82,
+          "distinct_paths": 3
+        },
+        "0": {
+          "writes": 76,
+          "distinct_paths": 10
+        },
+        "py": {
+          "writes": 69,
+          "distinct_paths": 1
+        },
+        "sdb": {
+          "writes": 64,
+          "distinct_paths": 2
+        },
+        "map": {
+          "writes": 64,
+          "distinct_paths": 6
+        }
+      },
+      "logonTypes": {
+        "3": {
+          "logons": 413249843
+        },
+        "5": {
+          "logons": 48631786
+        },
+        "7": {
+          "logons": 2503376
+        },
+        "2": {
+          "logons": 1320415
+        },
+        "4": {
+          "logons": 1058634
+        },
+        "9": {
+          "logons": 911953
+        },
+        "8": {
+          "logons": 252624
+        },
+        "10": {
+          "logons": 87120
+        },
+        "11": {
+          "logons": 63886
+        }
+      }
+    }
+  ],
+  "commandProfileMeasurement": {
+    "formatVersion": 1,
+    "unit": "unique process creation, deduplicated by hostname/objectID",
+    "lengthUnit": "UTF-8 bytes, missing excluded, empty included",
+    "totalProcessCreates": 20329,
+    "sources": [
+      {
+        "file": "AIA-251-275.ecar-2019-09-19-sysclient0253.json.gz",
+        "sha256": "38e6fa7b4372889538321ce3fb177be6232f250ce83d3c0bec111a13fe7db633"
+      },
+      {
+        "file": "AIA-251-275.ecar-2019-09-19-sysclient0258.json.gz",
+        "sha256": "2d21ce6c0031a5bdb6ce67e7efd01a8b017c526c39fead7c7443be6f05afb556"
+      },
+      {
+        "file": "AIA-251-275.ecar-2019-09-19-sysclient0268.json.gz",
+        "sha256": "acdd37195e00e3f16e0f67de646e976c26388b5aa711780414b588ea7cc468e1"
+      },
+      {
+        "file": "AIA-251-275.ecar-2019-09-19-sysclient0272.json.gz",
+        "sha256": "2ecd0a31f10705fc94ddd1228fb67a14ecd4e83b403fc4a5936f2f6a9d1b2c3e"
+      }
+    ],
+    "archiveFileId": 713570,
+    "archiveMembers": [
+      {
+        "offset": 1024,
+        "name": "2019-09-19/AIA-251-275/AIA-251-275.ecar-2019-09-19-sysclient0258.json.gz",
+        "size": 241902379,
+        "sha256": "2d21ce6c0031a5bdb6ce67e7efd01a8b017c526c39fead7c7443be6f05afb556"
+      },
+      {
+        "offset": 241904128,
+        "name": "2019-09-19/AIA-251-275/AIA-251-275.ecar-2019-09-19-sysclient0268.json.gz",
+        "size": 254657397,
+        "sha256": "acdd37195e00e3f16e0f67de646e976c26388b5aa711780414b588ea7cc468e1"
+      },
+      {
+        "offset": 496562176,
+        "name": "2019-09-19/AIA-251-275/AIA-251-275.ecar-2019-09-19-sysclient0272.json.gz",
+        "size": 291792513,
+        "sha256": "2ecd0a31f10705fc94ddd1228fb67a14ecd4e83b403fc4a5936f2f6a9d1b2c3e"
+      },
+      {
+        "offset": 788355584,
+        "name": "2019-09-19/AIA-251-275/AIA-251-275.ecar-2019-09-19-sysclient0253.json.gz",
+        "size": 189151110,
+        "sha256": "38e6fa7b4372889538321ce3fb177be6232f250ce83d3c0bec111a13fe7db633"
+      }
+    ]
+  }
+}

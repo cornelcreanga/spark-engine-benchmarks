@@ -1,5 +1,5 @@
 // Shared application assembly for Spark 4 / Scala 2.13.
-sourceSets.main.java.srcDirs = [rootProject.file('jobs/src/main/java')]
+sourceSets.main.java.srcDirs = [rootProject.file('jobs/src/main/java'), file('src/main/java')]
 sourceSets.test.java.srcDirs = [rootProject.file('jobs/src/test/java')]
 
 dependencies {
@@ -45,3 +45,25 @@ tasks.register('verifyOcsfTable', JavaExec) {
     jvmArgs '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
             '--add-opens=java.base/java.nio=ALL-UNNAMED'
 }
+
+tasks.register('verifyQueryMetrics', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sparkbench.jobs.QueryMetricsSelfTest'
+    workingDir = rootDir
+    maxHeapSize = '1g'
+    jvmArgs '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
+            '--add-opens=java.base/java.nio=ALL-UNNAMED'
+}
+rootProject.tasks.named('verifyIntegration') { dependsOn ':jobs-spark40:verifyQueryMetrics' }
+
+tasks.register('verifyOcsfVariant', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sparkbench.jobs.OcsfVariantSelfTest'
+    workingDir = rootDir
+    maxHeapSize = '1g'
+    jvmArgs '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
+            '--add-opens=java.base/java.nio=ALL-UNNAMED'
+}
+rootProject.tasks.named('verifyIntegration') { dependsOn ':jobs-spark40:verifyOcsfVariant' }

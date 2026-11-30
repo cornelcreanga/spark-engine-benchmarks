@@ -38,6 +38,37 @@ optional and recommended fields are sparse, controlled by
 UUIDs, addresses, hostnames, paths, schema version, profiles, and extension
 metadata fill fields the session does not set. The Parquet byte target controls size.
 
+### Field-presence modes
+
+The historical default, `dataset.ocsf.fieldPresenceMode=row-random` (also used when
+unset), makes optional/recommended presence decisions for each row. It is useful
+as a schema-variability stress test, not a measured production field distribution.
+
+The Minikube SELECT workload selects `template-v1`. The single synthetic producer
+(`spark-engine-benchmarks`) has a fixed field-selection template per OCSF class and
+activity, seeded by `dataset.seed`. The optional/recommended probabilities above
+select the template's fields once, rather than resampling them for every event.
+Required fields remain present whenever their parent exists. The same policy
+applies recursively to generated objects and arrays of objects.
+
+`dataset.ocsf.templateVariableGroupFraction=0.05` designates approximately 5% of
+optional object-prefix groups as variable; each designated group is present with
+`dataset.ocsf.templateGroupPresenceProbability=0.8`. Groups use the first two
+path components (for example `device.location`), so optional members share a
+presence decision. Optional ancestor guards also gate their whole subtree.
+These percentages describe seeded group selection, not a guaranteed percentage
+of missing fields. Recommended fields have stable template membership. Calibrated
+session overrides continue to populate their linked fields regardless of the
+background template, including platform-specific values.
+
+This is a synthetic stable-shape model informed by small public mapping examples,
+not a reconstruction of measured vendor production distributions. It preserves
+the existing flat dotted-key layout and promoted-column selection so the presence
+model is the intended dataset change. `./gradlew :dataset-generator:verifyTemplates`
+checks fixed nested shapes across all 86 classes, activity-specific selection,
+correlated optional groups and retention of the historical mode. Changing modes/settings requires fresh
+input tables; existing fingerprints/snapshots are not overwritten.
+
 The selected schema, the pinned catalogue digest, every `dataset.*` setting, and the
 embedded calibration profile are included in the input fingerprint. After changing the input
 contract, choose a fresh `catalog.table`; existing input is never silently overwritten.
@@ -147,3 +178,76 @@ Use `--strategy binpack` with any engine instead of creating strategy-specific
 engine profiles. In a configuration file,
 `benchmark.compactionStrategy` accepts `sort` (default) or `binpack`, and
 `validation.enabled` accepts `true` (default) or `false`.
+
+### Optional PowerShell inline stress mix
+
+The calibrated session generator accepts `dataset.powershell.sessionShare` (default
+0; fraction of Windows sessions), `dataset.powershell.inlineShare` (default 0.7),
+`dataset.powershell.inlineMedianBytes` (2048) and
+`dataset.powershell.inlineP99Bytes` (16384). Sizes require
+256 <= median <= P99 <= 24576. Selected processes use deterministic, harmless
+inventory-style PowerShell commands, with a lognormal inline length distribution
+and short file invocations for the remaining share. Parent process references and
+caused events preserve the same process command. These are synthetic workload
+parameters, not production estimates; actual all-row shares depend on platform mix
+and event fan-out. See [the local workload](minikube.md#measured-executable-mix-and-command-lengths).
+
+### Measured process-command calibration
+
+The local SELECT workload uses `config/calibration/public-process-profile.json`,
+with an explicit **5% PowerShell stress override**. The table below describes the
+measured source mix before that override.
+It keeps the previous event/session calibration and replaces only process-name
+selection and conditional command lengths. The added measurements use all unique
+`PROCESS CREATE` records in four complete host files from the benign **2019-09-19**
+[corrected DARPA OpTC release](https://doi.org/10.57745/UXCWOC).
+The sample contains **20,329 process starts and 112 executable basenames**.
+It is a lab/emulated workload; host selection is the first four regular members
+of that day's archive, not a random enterprise sample. The original release is
+[documented here](https://github.com/FiveDirections/OpTC-data).
+
+| Executable | Launches | Launch share | Mean command UTF-8 bytes | P99 bytes |
+|---|---:|---:|---:|---:|
+| cmd.exe | 6,314 | 31.059% | 69.9 | 177 |
+| conhost.exe | 5,813 | 28.595% | 55.0 | 55 |
+| ping.exe | 2,498 | 12.288% | 27.0 | 27 |
+| schtasks.exe | 696 | 3.424% | 70.9 | 145 |
+| reg.exe | 504 | 2.479% | 123.6 | 227 |
+| python.exe | 207 | 1.018% | 96.4 | 252 |
+| powershell.exe | 1 | 0.0049% | 43.0 | 43 |
+| bash / Splunk executables | 0 | 0% | unavailable | unavailable |
+
+The three missing commands remain missing and are excluded from length means.
+Empty commands would be included as zero bytes. Deduplication uses host/objectID;
+parent command lines and process termination events are not additional launches.
+The profile retains complete per-executable length histograms, so the generator
+preserves the distribution rather than applying one global average. Names and
+lengths are sampled deterministically and converge to these proportions; generated
+all-event row shares differ because process sessions have different event fan-out.
+Raw command contents are never included in the profile. Synthesized ASCII commands
+match sampled byte lengths, with a basename prefix when the synthetic full path
+would exceed the sampled length. Missing overrides remain null rather than being
+filled with random schema values.
+
+The profile includes public archive member offsets, byte sizes and SHA-256 digests
+for reproducibility (Dataverse file ID 713570). HTTP range reads can retrieve those
+four gzip members without downloading the entire 124 GB tar archive. After
+extracting the listed members into an ignored directory:
+
+```bash
+python3 scripts/data/optc/process-command-stats.py build/optc-commands/*.json.gz \
+  --output build/optc-commands/process-command-stats.json \
+  --base-profile config/calibration/public-profile.json \
+  --profile-output build/optc-commands/public-process-profile.json
+```
+
+This sample cannot establish a Linux/Windows deployment ratio, a production
+PowerShell frequency, or script-body lengths. Do not replace its single short
+PowerShell command with script-file corpus averages and call that measured data.
+The local workload explicitly overrides PowerShell to **5% of Windows process
+sessions**, with 70% larger inline commands (2 KiB median, 16 KiB P99) and 30%
+short file invocations. The other 95% keep the measured non-PowerShell relative
+weights and conditional command-length histograms. This override takes precedence
+for PowerShell; it does not add another 5% on top of the measured PowerShell rate.
+These PowerShell parameters are requested stress settings, not source measurements.
+Generated all-event shares can differ because of session fan-out.

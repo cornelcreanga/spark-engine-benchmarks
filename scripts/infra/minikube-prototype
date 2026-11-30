@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Single-node local prototype. Every kubectl command explicitly selects its context."""
+import argparse
+import json
+import pathlib
+import subprocess
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+PROFILE = "sparkbench-prototype"
+NAMESPACE = "sparkbench"
+STATE = ROOT / "build/minikube-prototype"
+IMAGE = "sparkbench/prototype:4.1.4-iceberg1.12.0"
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, check=True, cwd=ROOT, **kwargs)
+
+
+def kubectl(*args, **kwargs):
+    return run(["kubectl", "--context", PROFILE, "-n", NAMESPACE, *args], **kwargs)
+
+
+def apply(obj):
+    kubectl("apply", "-f", "-", input=json.dumps(obj).encode())
+
+
+def setup():
+    run(["minikube", "start", "-p", PROFILE, "--driver=docker",
+         "--container-runtime=containerd", "--cpus=10", "--memory=26624",
+         "--kubernetes-version=v1.37.0"])
+    run(["minikube", "ssh", "-p", PROFILE, "--",
+         "sudo mkdir -p /var/lib/sparkbench-prototype && sudo chown 185:185 /var/lib/sparkbench-prototype"])
+    # Kubernetes Namespace is cluster-scoped.
+    run(["kubectl", "--context", PROFILE, "apply", "-f", "-"], input=json.dumps({
+        "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": NAMESPACE}}).encode())
+    for obj in [
+        {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "spark-bench"}},
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": {"name": "spark-bench"},
+         "rules": [{"apiGroups": [""], "resources": ["pods", "services", "configmaps", "persistentvolumeclaims"],
+                    "verbs": ["create", "get", "list", "watch", "delete", "deletecollection", "patch", "update"]}]},
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "spark-bench"},
+         "subjects": [{"kind": "ServiceAccount", "name": "spark-bench", "namespace": NAMESPACE}],
+         "roleRef": {"kind": "Role", "name": "spark-bench", "apiGroup": "rbac.authorization.k8s.io"}},
+        {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "prototype-storage"},
+         "spec": {"containers": [{"name": "storage", "image": "busybox:1.37", "command": ["sleep", "2147483647"],
+                                  "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}},
+                                  "volumeMounts": [{"name": "data", "mountPath": "/data"}]}],
+                  "volumes": [{"name": "data", "hostPath": {"path": "/var/lib/sparkbench-prototype", "type": "Directory"}}]}}
+    ]:
+        apply(obj)
+    kubectl("wait", "--for=condition=Ready", "pod/prototype-storage", "--timeout=180s")
+    run(["minikube", "addons", "enable", "metrics-server", "-p", PROFILE])
+
+
+def build(engine="oss"):
+    run(["./gradlew", ":jobs-spark40:jar"])
+    import shutil
+    context = STATE / "image"
+    context.mkdir(parents=True, exist_ok=True)
+    jar = context / "iceberg-spark-runtime.jar"
+    if not jar.exists():
+        urllib.request.urlretrieve("https://repo.maven.apache.org/maven2/org/apache/iceberg/"
+                                   "iceberg-spark-runtime-4.1_2.13/1.12.0/"
+                                   "iceberg-spark-runtime-4.1_2.13-1.12.0.jar", jar)
+    import hashlib
+    digest_url = "https://repo.maven.apache.org/maven2/org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/1.12.0/iceberg-spark-runtime-4.1_2.13-1.12.0.jar.sha512"
+    expected = urllib.request.urlopen(digest_url).read().decode().strip().split()[0]
+    if hashlib.sha512(jar.read_bytes()).hexdigest() != expected:
+        raise RuntimeError("Iceberg runtime checksum mismatch")
+    shutil.copy2(ROOT / "infrastructure/minikube/Dockerfile", context / "Dockerfile")
+    shutil.copy2(ROOT / "jobs/spark40/build/libs/spark-bench-jobs-spark40.jar", context / "spark-bench-jobs.jar")
+    # Copy only public resources, never config/local or private overlays.
+    for rel in ["base.properties", "workloads/ocsf-default.properties", "workloads/ocsf-10g-select.properties",
+                "deployments/minikube/prototype.properties", "resources/default/common.properties", "resources/prototype/common.properties", "resources/prototype/oss.properties",
+                "calibration/public-profile.json", "calibration/public-process-profile.json"]:
+        dest = context / "config" / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "config" / rel, dest)
+    shutil.copy2(ROOT / "scripts/benchmarks/run-select.py", context / "run-select.py")
+    shutil.copytree(ROOT / "sql/select", context / "sql", dirs_exist_ok=True)
+    engine_jars = context / "engine-jars"
+    shutil.rmtree(engine_jars, ignore_errors=True)
+    engine_jars.mkdir()
+    if engine == "comet":
+        coordinate = "comet-spark-spark4.1_2.13-1.2.0.jar"
+        url = "https://repo.maven.apache.org/maven2/org/apache/datafusion/comet-spark-spark4.1_2.13/1.2.0/" + coordinate
+        cache = STATE / coordinate
+        if not cache.exists(): urllib.request.urlretrieve(url, cache)
+        expected = urllib.request.urlopen(url + ".sha1").read().decode().strip().split()[0]
+        if hashlib.sha1(cache.read_bytes()).hexdigest() != expected: raise RuntimeError("Comet checksum mismatch")
+        shutil.copy2(cache, engine_jars / coordinate)
+    image_name = IMAGE if engine == "oss" else IMAGE + "-comet1.2.0"
+    run(["docker", "build", "-t", image_name, str(context)])
+    digest = subprocess.check_output(["docker", "image", "inspect", image_name, "--format", "{{.Id}}"], text=True).strip()
+    immutable = image_name + "-" + digest.split(":", 1)[1][:12]
+    run(["docker", "tag", image_name, immutable])
+    run(["minikube", "image", "load", "-p", PROFILE, immutable])
+    # Publish readiness only after the matching image is loaded into the node.
+    metadata = json.dumps({"image": immutable, "dockerImageId": digest, "engine": engine}, indent=2)
+    (STATE / ("image-" + engine + ".json")).write_text(metadata)
+    if engine == "oss": (STATE / "image.json").write_text(metadata)
+
+
+def resources(engine="oss"):
+    values = {}
+    for line in (ROOT / "config/resources/prototype/common.properties").read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    overlay = ROOT / "config/resources/prototype" / (engine + ".properties")
+    for line in overlay.read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def submit(args):
+    import datetime
+    current = json.loads(kubectl("get", "pods", "-o", "json", stdout=subprocess.PIPE).stdout)
+    active = [p["metadata"]["name"] for p in current["items"]
+              if p["metadata"]["name"].startswith("select-") and p["status"]["phase"] in ["Pending", "Running"]]
+    if active:
+        raise RuntimeError("An existing prototype driver is active: " + ", ".join(active))
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
+    name = "select-" + stamp
+    engine = getattr(args, "engine", "oss")
+    if engine == "comet" and args.phase != "queries":
+        raise ValueError("Comet prototype runs SELECT only; prepare data with OSS first")
+    image_file = STATE / ("image-" + engine + ".json")
+    if engine == "oss" and not image_file.exists(): image_file = STATE / "image.json"
+    image = json.loads(image_file.read_text())["image"]
+    allocation = resources(engine)
+    command = ["/opt/spark/bin/spark-submit", "--master", "k8s://https://kubernetes.default.svc:443",
+               "--deploy-mode", "client", "--name", name,
+               "--driver-memory", allocation["spark.driver.memory"],
+               "--executor-memory", allocation["spark.executor.memory"],
+               "--executor-cores", allocation["spark.executor.cores"],
+               "--jars", "/opt/spark/bench/spark-bench-jobs.jar"]
+    conf = {
+        "spark.kubernetes.namespace": NAMESPACE,
+        "spark.kubernetes.container.image": image,
+        "spark.kubernetes.container.image.pullPolicy": "Never",
+        "spark.kubernetes.authenticate.driver.serviceAccountName": "spark-bench",
+        "spark.driver.host": name,
+        "spark.driver.bindAddress": "0.0.0.0", "spark.driver.port": "7078", "spark.blockManager.port": "7079",
+        "spark.driver.cores": allocation["spark.driver.cores"],
+        "spark.driver.memoryOverhead": allocation["spark.driver.memoryOverhead"],
+        "spark.executor.instances": allocation["spark.executor.instances"],
+        "spark.executor.memoryOverhead": allocation["spark.executor.memoryOverhead"],
+        "spark.kubernetes.executor.request.cores": allocation["spark.executor.cores"],
+        "spark.kubernetes.executor.limit.cores": allocation["spark.executor.cores"],
+        "spark.kubernetes.executor.volumes.hostPath.data.mount.path": "/data",
+        "spark.kubernetes.executor.volumes.hostPath.data.options.path": "/var/lib/sparkbench-prototype",
+        "spark.kubernetes.driver.pod.name": name,
+        "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+        "spark.sql.catalog.bench": "org.apache.iceberg.spark.SparkCatalog",
+        "spark.sql.catalog.bench.type": "hadoop", "spark.sql.catalog.bench.warehouse": "file:///data/warehouse",
+        "spark.sql.session.timeZone": "UTC", "spark.sql.shuffle.partitions": allocation["spark.shufflePartitions"],
+        "spark.sql.iceberg.vectorization.enabled": "false",
+        "spark.sql.adaptive.enabled": "true", "spark.shuffle.compress": "true",
+        "spark.io.compression.codec": "zstd", "spark.sql.parquet.compression.codec": "zstd",
+        "spark.eventLog.enabled": "true", "spark.eventLog.dir": "file:///data/events",
+        "spark.eventLog.compress": "true", "spark.eventLog.compression.codec": "zstd",
+        "spark.sql.ui.retainedExecutions": "200", "spark.ui.retainedStages": "500"
+    }
+    if engine == "comet":
+        conf.update({
+            "spark.plugins": "org.apache.spark.CometPlugin",
+            "spark.shuffle.manager": "org.apache.spark.sql.comet.execution.shuffle.CometShuffleManager",
+            "spark.comet.enabled": "true", "spark.comet.scan.icebergNative.enabled": "true",
+            "spark.comet.explain.fallback.enabled": "true",
+            "spark.memory.offHeap.enabled": allocation["spark.conf.spark.memory.offHeap.enabled"], "spark.memory.offHeap.size": allocation["spark.conf.spark.memory.offHeap.size"],
+            "spark.comet.shuffle.compression.codec": "zstd", "spark.comet.exec.spill.compression.codec": "zstd"
+        })
+    for key, value in conf.items():
+        command += ["--conf", f"{key}={value}"]
+    output = f"/data/results/{name}"
+    command += ["/opt/spark/bench/run-select.py", "--output", output, "--phase", args.phase, "--engine", engine]
+    if getattr(args, "reference_run", None):
+        command += ["--reference-run", args.reference_run]
+    if args.target_bytes:
+        command += ["--target-bytes", str(args.target_bytes)]
+    apply({"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
+           "spec": {"clusterIP": "None", "selector": {"app": name},
+                    "ports": [{"name": "driver", "port": 7078}, {"name": "blocks", "port": 7079},
+                              {"name": "ui", "port": 4040}]}})
+    def gib(value):
+        if not value.endswith("g"):
+            raise ValueError("Local prototype resource memory must use g units")
+        return int(value[:-1])
+    driver_memory = str(gib(allocation["spark.driver.memory"]) + gib(allocation["spark.driver.memoryOverhead"])) + "Gi"
+    pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "labels": {"app": name, "spark-role": "driver"}},
+           "spec": {"serviceAccountName": "spark-bench", "restartPolicy": "Never",
+                    "securityContext": {"runAsUser": 185, "runAsGroup": 185},
+                    "containers": [{"name": "driver", "image": image, "imagePullPolicy": "Never",
+                                    "command": command,
+                                    "env": [{"name": "SPARK_LOCAL_DIRS", "value": "/data/driver-tmp"}],
+                                    "resources": {"requests": {"cpu": allocation["spark.driver.cores"], "memory": driver_memory},
+                                                  "limits": {"cpu": allocation["spark.driver.cores"], "memory": driver_memory}},
+                                    "volumeMounts": [{"name": "data", "mountPath": "/data"}]}],
+                    "volumes": [{"name": "data", "hostPath": {"path": "/var/lib/sparkbench-prototype", "type": "Directory"}}]}}
+    kubectl("exec", "prototype-storage", "--", "sh", "-c", "mkdir -p /data/events /data/results && chown -R 185:185 /data/events /data/results")
+    destination = STATE / name
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / "driver-pod.json").write_text(json.dumps(pod, indent=2))
+    apply(pod)
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "latest-run.json").write_text(json.dumps({"pod": name, "output": output}, indent=2))
+    print(f"Submitted {name}. Logs: kubectl --context {PROFILE} -n {NAMESPACE} logs -f {name}")
+
+
+def wait_for_run():
+    import time
+    latest = json.loads((STATE / "latest-run.json").read_text())
+    dest = STATE / latest["pod"]
+    dest.mkdir(exist_ok=True)
+    stop = dest / "monitor.stop"
+    stop.unlink(missing_ok=True)
+    with (dest / "monitor.log").open("w") as log:
+        monitor = subprocess.Popen(["python3", str(ROOT / "scripts/monitoring/monitor-utilization.py"),
+            "--context", PROFILE, "--namespace", NAMESPACE, "--output", str(dest / "utilization"),
+            "--interval", "15", "--stop-file", str(stop)], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 14400
+            while time.monotonic() < deadline:
+                pod = json.loads(kubectl("get", "pod", latest["pod"], "-o", "json", stdout=subprocess.PIPE).stdout)
+                phase = pod["status"]["phase"]
+                if phase in ["Succeeded", "Failed"]:
+                    print(latest["pod"], phase)
+                    if phase == "Failed":
+                        raise RuntimeError("Driver failed; collect its logs and results before retrying")
+                    return
+                time.sleep(5)
+            raise TimeoutError("Driver is still running; inspect it before launching another run")
+        finally:
+            stop.touch()
+            try:
+                monitor.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                monitor.terminate()
+                monitor.wait(timeout=15)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["up", "build", "run", "wait", "status", "collect", "stop"])
+    parser.add_argument("--phase", choices=["all", "prepare", "queries", "probe"], default="all")
+    parser.add_argument("--engine", choices=["oss", "comet"], default="oss")
+    parser.add_argument("--reference-run", help="Retained /data/results run providing identical SQL and key evidence")
+    parser.add_argument("--target-bytes", type=int, help="Small-probe override: separate tables, two buckets and 25%% size tolerance")
+    args = parser.parse_args()
+    STATE.mkdir(parents=True, exist_ok=True)
+    if args.action == "up": setup()
+    elif args.action == "build": build(args.engine)
+    elif args.action == "run": submit(args)
+    elif args.action == "wait": wait_for_run()
+    elif args.action == "status": kubectl("get", "pods", "-o", "wide")
+    elif args.action == "stop": run(["minikube", "stop", "-p", PROFILE])
+    elif args.action == "collect":
+        latest = json.loads((STATE / "latest-run.json").read_text())
+        dest = STATE / latest["pod"]
+        dest.mkdir(exist_ok=True)
+        kubectl("cp", "prototype-storage:" + latest["output"] + "/.", str(dest))
+        with (dest / "driver.log").open("w") as out:
+            kubectl("logs", latest["pod"], stdout=out)
+        print(dest)
+
+
+if __name__ == "__main__":
+    main()

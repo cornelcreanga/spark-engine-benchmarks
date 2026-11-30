@@ -2,6 +2,8 @@
 
 Historical measurements and anonymized numerical exports are grouped by experiment.
 These are result records, not deployment instructions or recommended defaults.
+Minikube is used for smoke testing; its generated diagnostics stay under ignored
+`build/` rather than being published here.
 
 - [Graviton 200 GiB, November 20, 2026](graviton-200g-2026-11-20/results.md): OSS,
   Comet and Quanton, plus the bundled-Iceberg/larger-heap diagnostic. Its

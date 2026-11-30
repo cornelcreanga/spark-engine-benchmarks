@@ -7,6 +7,7 @@ or cluster credentials. Those belong in `config/resources/` and deployment/local
 - `ocsf-default.properties`: shared OCSF dataset and compaction contract (30 GiB).
 - `ocsf-64m-sort.properties`: tiny 64 MiB smoke overlay.
 - `ocsf-1g-sort.properties`: 1 GiB comparison smoke.
+- `ocsf-10g-select.properties`: 10 GiB template-based MAP input for the local MAP/VARIANT SELECT prototype.
 - `ocsf-200g-sort.properties`: retained 200 GiB experiment contract.
 - `ocsf-1t-sort.properties`: 1 TiB full comparison.
 - `ocsf-emr-200g-sort.properties`: original EMR generation layout.

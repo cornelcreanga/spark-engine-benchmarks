@@ -10,6 +10,10 @@ With the default resources it keeps OSS's 12 GiB executor budget as 2 GiB heap,
 6 GiB off-heap, and 4 GiB overhead; size heap, off-heap, and overhead for the cluster
 (see `docs/reports/emr-compaction/findings.md` for measured native memory needs).
 
+The separate [local SELECT prototype](minikube.md#comparing-oss-and-comet-select-runs)
+tests Spark 4.1.4 / Iceberg 1.12 with Comet 1.2 on retained MAP/VARIANT tables.
+That experimental read-only overlay does not change this default 1.11 profile.
+
 ```bash
 scripts/bench image config/local/my-cluster.properties config/engines/comet.properties
 scripts/bench run config/local/my-cluster.properties config/engines/oss.properties config/engines/comet.properties

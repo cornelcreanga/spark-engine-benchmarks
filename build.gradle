@@ -270,3 +270,14 @@ project(':emr-runner') {
         mainClass = 'dev.sparkbench.emr.runner.Main'
     }
 }
+
+project(':dataset-generator') {
+    tasks.register('verifyTemplates', JavaExec) {
+        dependsOn testClasses
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'dev.sparkbench.dataset.TemplatePresenceSelfTest'
+        workingDir = rootDir
+        maxHeapSize = '1g'
+    }
+}
+tasks.named('verifyIntegration') { dependsOn ':dataset-generator:verifyTemplates' }
