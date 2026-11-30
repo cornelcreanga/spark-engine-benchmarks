@@ -1,0 +1,31 @@
+apply plugin: 'application'
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+tasks.withType(JavaCompile).configureEach { options.release = 21 }
+dependencies {
+    implementation project(':core')
+    implementation project(':dataset-generator')
+    implementation "org.apache.spark:spark-sql_2.13:4.0.2"
+    implementation 'org.apache.iceberg:iceberg-api:1.12.0'
+    implementation 'org.apache.iceberg:iceberg-bundled-guava:1.12.0'
+    implementation 'dev.hardwood:hardwood-core:1.1.0.CR1'
+    implementation 'org.apache.parquet:parquet-hadoop:1.18.2'
+    implementation 'org.apache.parquet:parquet-column:1.18.2'
+    implementation 'org.apache.hadoop:hadoop-common:3.4.1'
+    implementation 'org.apache.hadoop:hadoop-mapreduce-client-core:3.4.1'
+    implementation 'com.github.luben:zstd-jni:1.5.7-6'
+}
+application {
+    mainClass = 'dev.sparkbench.hardwood.Main'
+    applicationDefaultJvmArgs = ['-Xmx6g', '-XX:ActiveProcessorCount=1', '-XX:+UseSerialGC']
+}
+
+tasks.register('verifySettings', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sparkbench.hardwood.WriterSettingsSelfTest'
+    maxHeapSize = '1g'
+}
+tasks.named('check') { dependsOn 'verifySettings' }

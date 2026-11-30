@@ -5,7 +5,7 @@ are the stable public benchmark interfaces; helpers are grouped by responsibilit
 
 | Directory | Purpose | Live effects |
 |---|---|---|
-| `infra/` | EKS Terraform wrapper, local config/bootstrap, optional EBS mounts | Explicit apply/destroy/bootstrap/mount commands mutate resources |
+| `infra/` | EKS Terraform wrapper, local config/bootstrap, optional EBS mounts and Minikube prototype | Explicit apply/destroy/bootstrap/mount commands mutate resources |
 | `benchmarks/` | Plan matrix and sequential instrumented comparisons | Plan is offline; comparison submits live jobs |
 | `monitoring/` | CPU/memory counters, CloudWatch export, optional node/profiler tools | Reads live resources; setup/profiling helpers can change workloads |
 | `checks/` | Config/docs/secret/native-plan checks and pinned scanner installer | No AWS mutations; installer downloads a public tool |
@@ -16,3 +16,11 @@ are the stable public benchmark interfaces; helpers are grouped by responsibilit
 `scripts/verify` runs the repository's offline checks; `--integration` adds local Spark
 integration tests. `scripts/install-hooks` enables staged secret scanning for this
 checkout. See [Contributing](../CONTRIBUTING.md) and [Security](../SECURITY.md).
+
+For local MAP/VARIANT query experiments, use `scripts/infra/minikube-prototype` and
+follow [the Minikube guide](../docs/minikube.md). `benchmarks/run-select.py` executes
+the SQL suite; `results/summarize-select.py` summarizes completed runs.
+
+`benchmarks/hardwoodsinglewriter.py` runs the standalone single-threaded Parquet
+writer comparison; see [the guide](../docs/hardwoodsinglewriter.md). It requires
+Java 21+ and Linux CPU affinity, with all artifacts under ignored `build/`.

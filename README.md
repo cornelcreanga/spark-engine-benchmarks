@@ -26,15 +26,22 @@ compaction interval and can be disabled for performance-focused runs.
 Today, the implemented workloads are **Iceberg sort and bin-pack compaction** with
 OSS Spark, Apache DataFusion Comet, Apache Gluten/Velox, and Quanton. The framework
 creates synthetic OCSF event data, retains an input snapshot, and runs each engine
-against the same input.
+against the same input. Local [Minikube smoke tests](docs/minikube.md) check MAP/VARIANT conversion,
+SELECT correctness, and OSS Spark/Comet compatibility. Minikube timings are local
+diagnostics; performance reports come from dedicated benchmark environments.
 
 The intended direction is to support additional engines and benchmark scenarios,
-including analytical queries, regex-heavy scans, change data capture (CDC), and
-streaming. These are future extensions, not currently implemented workloads; the
+including larger analytical query suites, controlled regex stress tests, change
+data capture (CDC), and
+streaming. Broader workload and engine coverage remains planned; the
 [SELECT benchmark proposals](docs/select-benchmark-proposals.md) outline a first
 step. New scenarios should define their own input, correctness checks, and
 measurement boundaries while reusing the framework's configuration, deployment,
 and reporting capabilities where appropriate.
+
+The standalone [hardwoodsinglewriter benchmark](docs/hardwoodsinglewriter.md)
+compares single-threaded Hardwood and parquet-mr generation from one OCSF MAP
+Parquet input. It runs locally without a cluster.
 
 Start with a **small smoke test**. Engine profiles pin different Spark/Iceberg versions
 for compatibility; do not assume every profile is a version-matched comparison.
@@ -46,6 +53,7 @@ for compatibility; do not assume every profile is a version-matched comparison.
 | Build, inspect plans, run your first benchmark | [Getting started](docs/getting-started.md) |
 | Understand the modules and configuration | [Architecture](docs/architecture.md) |
 | Create infrastructure in your own AWS account | [EKS guide](docs/eks.md) |
+| Run local Minikube smoke tests | [Minikube guide](docs/minikube.md) |
 | Use an existing Kubernetes cluster | [Kubernetes guide](docs/kubernetes.md) |
 | Choose an engine or build a custom image | [Engine guide](docs/engines.md) |
 | Configure Quanton and its separate operator | [Quanton guide](docs/quanton.md) |
@@ -89,6 +97,7 @@ dataset-generator/    Synthetic OCSF schema and deterministic event generation
 benchmarks/           Compaction, snapshot restoration, validation and task counters
 jobs/                 Shared entry point, tests, spark35/ and spark40/ assemblies
 runner/               Kubernetes orchestration, image building and collection
+hardwoodsinglewriter/ Standalone Java 21 Parquet writer comparison
 emr/                  Separate EMR job and runner implementation
 config/
   deployments/        Kubernetes/EMR storage and catalog examples
@@ -99,6 +108,7 @@ config/
   profiling/          Explicit opt-in profiling configuration
   local/              Your account/cluster settings; ignored by Git
 infrastructure/
+  minikube/           Local OSS Spark MAP/VARIANT prototype image
   eks/                Terraform cluster, network, storage and workload IAM
   eks-ebs-scratch/     Optional independently managed EBS scratch experiment
 scripts/

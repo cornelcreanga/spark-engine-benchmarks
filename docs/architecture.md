@@ -105,3 +105,22 @@ tests. Terraform and optional EMR build checks are separately documented.
 Historical artifacts live in [docs/reports](reports/README.md), separate from guides.
 The [experiment index](../config/experiments/README.md) records compatibility limits,
 including the private experimental Quanton upstream-Iceberg image.
+
+## Local smoke testing
+
+`scripts/infra/minikube-prototype` is a separate direct-submit adapter for the
+single-node [MAP/VARIANT smoke tests](minikube.md). Local measurements are
+diagnostics kept under ignored `build/`, rather than published performance reports. It uses the existing generator
+JAR and `Config.validateWorkload`, a shared local Hadoop catalog, and Spark
+4.1 with Iceberg 1.12, optionally accelerated by Comet 1.2. It does not route local filesystem storage through the
+S3/GCS-only Kubernetes runner or require an operator. The Python SELECT runner
+uses `QueryMetrics` for lightweight counters and distributed result consumption;
+SQL definitions live under `sql/select/`. Retained sorted snapshots are SELECT
+inputs rather than being restored to small files before every query.
+
+## Standalone Parquet writer benchmark
+
+`hardwoodsinglewriter/` is an optional Java 21 application, separate from the Spark
+assemblies. Its [local CLI](hardwoodsinglewriter.md) generates a single OCSF MAP
+Parquet input and compares native Hardwood / parquet-mr writers with a common
+batched input reader. It uses generator row/schema classes without a Spark session.

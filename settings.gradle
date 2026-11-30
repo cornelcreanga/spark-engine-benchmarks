@@ -6,3 +6,5 @@ project(':jobs-spark40').projectDir = file('jobs/spark40')
 include 'emr-jobs', 'emr-runner'
 project(':emr-jobs').projectDir = file('emr/jobs')
 project(':emr-runner').projectDir = file('emr/runner')
+
+include 'hardwoodsinglewriter'
