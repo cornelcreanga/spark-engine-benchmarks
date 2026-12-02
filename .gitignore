@@ -46,3 +46,6 @@ infrastructure/eks/backend_override.tf
 
 # Keep credentials/examples distinct; example files must contain placeholders only.
 !.env.example
+
+# GCP account-specific inputs and run metadata
+infrastructure/gke/local/
