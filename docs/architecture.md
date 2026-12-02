@@ -124,3 +124,10 @@ inputs rather than being restored to small files before every query.
 assemblies. Its [local CLI](hardwoodsinglewriter.md) generates a single OCSF MAP
 Parquet input and compares native Hardwood / parquet-mr writers with a common
 batched input reader. It uses generator row/schema classes without a Spark session.
+
+## GKE MAP-only queries
+
+The [GKE query adapter](gke.md) reuses the SQL registry and JVM task counters,
+with a separate MAP-only runner and Terraform-managed single-zone GKE stack.
+It uses matched Spark/Iceberg images, a retained REST catalog disk and GCS data;
+the Minikube adapter remains a smoke-only deployment.

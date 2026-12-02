@@ -24,3 +24,7 @@ the SQL suite; `results/summarize-select.py` summarizes completed runs.
 `benchmarks/hardwoodsinglewriter.py` runs the standalone single-threaded Parquet
 writer comparison; see [the guide](../docs/hardwoodsinglewriter.md). It requires
 Java 21+ and Linux CPU affinity, with all artifacts under ignored `build/`.
+
+For the MAP-only GKE workload, see [the GKE guide](../docs/gke.md):
+`benchmarks/gke-map-select.py` builds/submits/collects the cloud jobs, while
+`benchmarks/run-map-select.py` runs the shared query templates inside Spark.

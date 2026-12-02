@@ -18,3 +18,6 @@ Use `config.workload=../workloads/FILE` in a local site file, or pass
 only the rewrite strategy, without switching resource profiles or engine images.
 Choose a new table when changing the dataset fingerprint. An existing compatible
 `benchmark_input` tag is reused; changing the strategy does not regenerate input.
+
+`ocsf-200g-select.properties` targets the reusable MAP-only GKE query input; see
+[the GKE guide](../../docs/gke.md).

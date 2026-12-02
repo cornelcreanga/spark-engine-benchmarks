@@ -54,6 +54,7 @@ for compatibility; do not assume every profile is a version-matched comparison.
 | Understand the modules and configuration | [Architecture](docs/architecture.md) |
 | Create infrastructure in your own AWS account | [EKS guide](docs/eks.md) |
 | Run local Minikube smoke tests | [Minikube guide](docs/minikube.md) |
+| Run the GKE Standard MAP query benchmark | [GKE guide](docs/gke.md) |
 | Use an existing Kubernetes cluster | [Kubernetes guide](docs/kubernetes.md) |
 | Choose an engine or build a custom image | [Engine guide](docs/engines.md) |
 | Configure Quanton and its separate operator | [Quanton guide](docs/quanton.md) |
