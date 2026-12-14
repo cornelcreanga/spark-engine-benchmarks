@@ -3,8 +3,10 @@
 **55 query IDs · 97 standard cases · 52 additional diagnostic cases**
 
 Use this guide to choose a workload, understand its result and decide what
-evidence would support an optimization claim. Each entry includes three
-questions to investigate, a measured example and the SQL template. Query IDs stay fixed when the filter, projection or storage layout changes.
+evidence would support an optimization claim. Each entry explains the
+optimization, an efficient plan and what the closest query changes. It also
+includes three review questions, a measured example and the SQL template.
+Query IDs stay fixed when the filter, projection or storage layout changes.
 
 ## Find a query
 
@@ -23,6 +25,10 @@ questions to investigate, a measured example and the SQL template. Query IDs sta
 
 | Question | Run together | What to hold constant |
 |---|---|---|
+| Can grouped counts stay in one customer bucket? | [Q01](#q01-event-counts-by-minute) and [Q30](#q30-minute-rollups-with-grouping-sets) | Read the same three columns and check [Q30](#q30-minute-rollups-with-grouping-sets) level 0 against [Q01](#q01-event-counts-by-minute). Compare hash exchanges and shuffle bytes. |
+| What does adding a DNS branch cost? | [Q04](#q04-process-launches-with-network-activity) and [Q14](#q14-launch-dns-and-network-correlation) | Compare the shared identity keys and network counts. [Q14](#q14-launch-dns-and-network-correlation) also tightens the time window. |
+| How does exact distinct aggregation change the plan? | [Q01](#q01-event-counts-by-minute), [Q03](#q03-machines-contacting-each-destination) and [Q20](#q20-two-exact-distinct-counts) | Inspect the grouping and exchange keys. Input scope and group counts vary, so these are different workloads. |
+| Are two IN predicates testing the same work? | [Q53](#q53-disjoint-machine-ids) and [Q55](#q55-large-domain-watchlists) | For [Q53](#q53-disjoint-machine-ids) toggle the page index on the same scan. For [Q55](#q55-large-domain-watchlists) vary list size within a layout and keep the hits fixed. |
 | Can the reader stop after finding enough rows? | [Q54](#q54-any-100-events-for-a-customer) and [Q19](#q19-latest-events-for-a-customer) | Use their four-field cases with the same customer and limit. Only Q19 requires the latest events. |
 | How much does a long literal list cost? | [Q55](#q55-large-domain-watchlists) at three list sizes | Keep the ten matching domains fixed. Compare sizes within each layout before comparing layouts. |
 | Does the reader avoid fetching rejected payloads? | [Q09](#q09-selective-count-without-a-payload) and [Q10](#q10-payloads-for-the-selective-count), then [Q15](#q15-absent-event-with-a-wide-payload) | First use the same predicate. Treat the absent ID as a separate test. |
@@ -35,9 +41,17 @@ questions to investigate, a measured example and the SQL template. Query IDs sta
 
 ## How to read an entry
 
-Each query has three questions to guide a review.
-Check the returned values first. Then use the plan to see which strategy the
-engine chose and the counters to measure how much work it did.
+Start with **Optimization under test** to see what work the engine might
+avoid. **Efficient plan** describes one way to do that. Operator names
+follow the saved Spark plans where appropriate. Different engines may
+achieve the same result with different operators. **Why this query**
+identifies the closest comparison and explains when their results can differ.
+
+Check the returned values first. Then use the physical plan to identify the
+strategy and runtime counters to measure the work. For example, a scan
+filter alone cannot establish that the reader skipped data. The local
+comparison tables use the same pinned fixture. They show observed costs
+for each query, including any differences in filters, group keys and outputs.
 
 **Where the examples come from.** The examples describe the 14 December 2026
 [local validation](reader-diagnostics.md#local-validation-on-14-december-2026)
@@ -77,7 +91,13 @@ A customer is identified by `cid`, a machine by `sid` and an event by `eventid`.
 
 Count events for each customer, event type and observed minute.
 
-**Purpose** — Establish the cost of scanning a few scalar columns and reducing rows before a shuffle.
+**Purpose** — Establish a baseline for counting events by minute when all rows of a group can stay in one task.
+
+**Optimization under test** — Partition-aware aggregation. Every group includes `cid`, so all its rows belong to one customer bucket.
+
+**Efficient plan** — Read only `cid`, `eventtype` and `eventtime`. If the scan keeps each bucket together, partial and final `HashAggregate` can run without an intervening `Exchange`. Check both the plan and shuffle bytes.
+
+**Why this query** — [Q30](#q30-minute-rollups-with-grouping-sets) includes these exact groups at level 0 and adds three rollups. Q01 isolates the single-level cost. [Q03](#q03-machines-contacting-each-destination) groups across customers and needs distinct machine counts.
 
 **What are we looking for?**
 
@@ -85,7 +105,16 @@ Count events for each customer, event type and observed minute.
 - **Does grouping by customer keep the work local?** Check the exchange keys and shuffle bytes. Compare [Q30](#q30-minute-rollups-with-grouping-sets), which also needs totals across customers.
 - **Do the minute counts add up to the number of input events?** A mismatch suggests lost or duplicated rows.
 
-**Local example** — Spark grouped 10,000 events into 3,338 rows and wrote zero shuffle bytes. [Q30](#q30-minute-rollups-with-grouping-sets) read the same columns and wrote 29,866 shuffle bytes.
+**Local example** — Spark grouped 10,000 events into 3,338 rows with no exchange. [Q30](#q30-minute-rollups-with-grouping-sets) read the same columns from the same snapshot. Adding subtotals introduced a hash exchange even though the scan volume stayed constant.
+
+| Local Spark measure | Q01 minute counts | [Q30](#q30-minute-rollups-with-grouping-sets) grouping sets |
+|---|---:|---:|
+| Event scans | 1 | 1 |
+| Stream bytes | 264,748 | 264,748 |
+| Grouping levels | 1 | 4 |
+| Hash exchanges | 0 | 1 |
+| Shuffle bytes written | 0 | 29,866 |
+| Output rows | 3,338 | 3,559 |
 
 <details>
 <summary>SQL template</summary>
@@ -105,6 +134,12 @@ GROUP BY cid, eventtype, date_trunc('minute', eventtime);
 Count process launches by customer and executable, then return the 100 most frequent pairs across all customers.
 
 **Purpose** — Test whether the engine can keep a bounded set of candidates after grouping.
+
+**Optimization under test** — Bounded Top N over aggregated counts. A frequent executable can rank highly even if its launches are spread across tasks.
+
+**Efficient plan** — Apply the launch filter, combine counts by customer and executable, then rank complete groups. Look for `TakeOrderedAndProject` or a bounded local Top N followed by a merge. Preserve both tie breakers.
+
+**Why this query** — [Q19](#q19-latest-events-for-a-customer) ranks individual events by time. Q02 has to finish counting launches before it can safely discard low-ranking groups.
 
 **What are we looking for?**
 
@@ -137,13 +172,27 @@ For every destination IP and port, return the number of network events and the e
 
 **Purpose** — Measure the cost of eliminating duplicates within groups while also counting every row.
 
+**Optimization under test** — Exact deduplication alongside an ordinary count. A machine contacting a destination ten times contributes one machine and ten events.
+
+**Efficient plan** — Filter network rows early. Combine by IP, port and `sid`, carrying the event count. Merge duplicate machines across tasks before finishing each destination. Spark used two hash exchanges here.
+
+**Why this query** — [Q01](#q01-event-counts-by-minute) can exploit customer buckets. A destination can span them. [Q20](#q20-two-exact-distinct-counts) adds a second independent distinct key, which can require a different aggregation strategy.
+
 **What are we looking for?**
 
 - **Does the engine remove repeated machine IDs before shuffling them?** Inspect the grouping keys on both sides of each exchange.
 - **Are a few popular destinations driving memory and spill?** Look at the largest groups and distinct-state size where available. [Q20](#q20-two-exact-distinct-counts) adds a second independent distinct set.
 - **Does every destination have at most as many machines as events?** The event counts should sum to all network activity.
 
-**Local example** — The 1,800 network events formed 635 destination groups. One group had 10 events from 8 machines, illustrating why both counters matter.
+**Local example** — One destination saw 10 events from 8 machines. Q03 redistributed rows first by IP, port and machine, then by IP and port. The inputs and grouping keys differ across these queries, so the table compares plan shapes. It cannot isolate the cost of one additional distinct expression.
+
+| Local Spark measure | [Q01](#q01-event-counts-by-minute) | Q03 | [Q20](#q20-two-exact-distinct-counts) |
+|---|---:|---:|---:|
+| Exact distinct expressions | 0 | 1 | 2 |
+| Input events after filtering | 10,000 | 1,800 | 10,000 |
+| Hash exchanges | 0 | 2 | 2 |
+| Shuffle bytes written | 0 | 28,254 | 216,040 |
+| Output groups | 3,338 | 635 | 16 |
 
 <details>
 <summary>SQL template</summary>
@@ -165,13 +214,19 @@ Match the first launch to the first network contact for each customer, machine a
 
 **Purpose** — Test a self-join between two independently filtered and aggregated scans of the event table.
 
+**Optimization under test** — Pre-aggregation before a two-way self-join. Collapsing repeated launches and contacts bounds each side to one row per customer, machine and process ID.
+
+**Efficient plan** — Filter each branch at the scan, aggregate by the three identity keys, then join the smaller results. A hash join can use all three equalities and check `contacted >= launched` on candidate pairs.
+
+**Why this query** — [Q14](#q14-launch-dns-and-network-correlation) reuses this test and also requires DNS and a five-minute window. Q04 alone accepts a contact after six minutes or a contact without DNS. Use it as the single-join baseline.
+
 **What are we looking for?**
 
 - **Does each side filter and aggregate before joining?** Joining raw events could multiply contacts by the number of launches for a reused process ID.
 - **Are customer, machine and process all present in the join key?** Omitting one can silently connect unrelated events.
 - **What happens when the first contact precedes the first launch?** That identity is excluded even if a later contact qualifies. Returned counts cover the entire network group.
 
-**Local example** — The plan used one broadcast hash join and returned 480 identities. Compare [Q14](#q14-launch-dns-and-network-correlation) to see the additional work of requiring a DNS match.
+**Local example** — The single broadcast hash join returned 480 identities. All 480 also met the stricter [Q14](#q14-launch-dns-and-network-correlation) conditions on this fixture. A missing DNS lookup would separate the two results. See [Q14](#q14-launch-dns-and-network-correlation) for the measured cost of the third branch.
 
 <details>
 <summary>SQL template</summary>
@@ -209,6 +264,12 @@ Count events per customer, machine and minute, then subtract the previous observ
 
 **Purpose** — Measure the repartitioning and ordering needed to evaluate a window after aggregation.
 
+**Optimization under test** — Reuse of partitioning between grouped counts and an ordered window. The number of rows entering the sort matters more than the raw event count.
+
+**Efficient plan** — Aggregate to one row per observed machine-minute first. Keep each customer's machines together, sort by customer, machine and minute, then evaluate `lag` in one window pass.
+
+**Why this query** — [Q01](#q01-event-counts-by-minute) groups by event type and stops at counts. Q05 needs the previous observed minute for each machine. [Q21](#q21-peak-severity-in-a-rolling-window) orders raw events and uses a moving frame.
+
 **What are we looking for?**
 
 - **Can the engine reuse the customer layout for the machine window?** Check whether it sorts within partitions or also redistributes the minute counts.
@@ -240,6 +301,12 @@ Count HTTP events matching the selected domain and user agent in two independent
 
 **Purpose** — Measure the cost of extracting two keys from one payload without expanding the whole map into rows.
 
+**Optimization under test** — Conditional aggregation with two key lookups. A reader can share the input payload and skip unnecessary lookups when the scope condition fails.
+
+**Efficient plan** — Look for one scan feeding both conditional counts and a small merge of partial results. A `CASE` inside a count can guard evaluation even if the scan still opens files for other event types.
+
+**Why this query** — [Q13](#q13-attribute-occurrences-after-expansion) expands entries and counts key occurrences. Q06 compares values directly. A present key with a different value counts in [Q13](#q13-attribute-occurrences-after-expansion) alone.
+
 **What are we looking for?**
 
 - **Can one scan answer both lookups?** Check the number of scans, the projected payload and bytes touched for the two keys.
@@ -268,6 +335,12 @@ FROM {table};
 Read every projected field for the customer of the busiest machine during the first ten minutes of the hour. Include all of that customer's machines.
 
 **Purpose** — Measure a wide, filtered scan with full result consumption, including the attribute digest.
+
+**Optimization under test** — Customer bucket pruning and time filtering before constructing a wide row. The payload digest makes the engine consume the MAP values.
+
+**Efficient plan** — Use `cid` to restrict buckets and apply the time bounds as early as possible. Look for a scan, filter and wide projection with no sort or redistribution. Check how much payload data the reader fetched.
+
+**Why this query** — [Q18](#q18-projection-width)'s all-fields case deliberately repeats Q07. Q07 anchors the original workload. Use [Q18](#q18-projection-width)'s narrower cases for the incremental cost and count this wide read once when choosing a minimal set.
 
 **What are we looking for?**
 
@@ -302,6 +375,12 @@ Evaluate 25 independent patterns on the process command line, falling back to th
 
 **Purpose** — Measure CPU spent evaluating many expressions on the same strings.
 
+**Optimization under test** — Reuse of the command expression and compiled regex patterns across 25 independent counters. A single command can contribute to multiple rules.
+
+**Efficient plan** — Read the two command sources once, evaluate all rule counters in a partial aggregate and merge the small counter vectors. Check executor CPU separately. The plan alone cannot show whether patterns were compiled once.
+
+**Why this query** — [Q11](#q11-rare-powershell-command-matches) selects matching rows with one pattern after filtering launches. Q08 measures sustained expression work across the whole input, even when every rule count is zero.
+
 **What are we looking for?**
 
 - **How much CPU does evaluating 25 patterns require even on misses?** Check all 25 counts and compare task CPU across engines on the same strings.
@@ -330,6 +409,12 @@ Count matches for an observed activity and severity pair calibrated to about 0.5
 
 **Purpose** — Establish a narrow baseline for [Q10](#q10-payloads-for-the-selective-count) using exactly the same predicate.
 
+**Optimization under test** — Predicate pushdown and column pruning for a selective count. The base case needs only activity and severity to decide which rows qualify.
+
+**Efficient plan** — Look for a narrow read schema, a filter and partial counts before the final sum. Check that the MAP is absent from the scan and that the trace shows no MAP value reads.
+
+**Why this query** — [Q10](#q10-payloads-for-the-selective-count) applies the same predicate and consumes each accepted payload. The Q09 count must equal the number of [Q10](#q10-payloads-for-the-selective-count) rows. Their timing difference also includes output handling.
+
 **What are we looking for?**
 
 - **Is the filter as selective as intended?** Read the count value and divide it by the input row count. The aggregate itself always emits one row.
@@ -339,6 +424,13 @@ Count matches for an observed activity and severity pair calibrated to about 0.5
 **Local example** — The pair selected 47 of 10,000 rows, or 0.47%. Spark read 166,537 bytes for the count and touched zero MAP value pages.
 
 **Variants** — The `selective-decoding` cases return IDs instead of a count. The six `sweep-*-keys` cases vary selectivity. The four `per-page-*-keys` cases control how many rows match per page. Pair each with the corresponding [Q10](#q10-payloads-for-the-selective-count) variant.
+
+| MAP measure | Q09 count | [Q10](#q10-payloads-for-the-selective-count) payload |
+|---|---:|---:|
+| Qualifying events | 47 | 47 |
+| Output rows | 1 | 47 |
+| MAP value pages touched | 0 | 78 |
+| Stream bytes | 166,537 | 19,766,359 |
 
 <details>
 <summary>SQL template</summary>
@@ -358,6 +450,12 @@ WHERE {late_predicate};
 Return each [Q09](#q09-selective-count-without-a-payload) matching event ID with a digest that consumes the complete attribute MAP.
 
 **Purpose** — Test whether the reader can defer payload work until the narrow predicate has rejected rows.
+
+**Optimization under test** — Late materialization. A reader can build a selection from the cheap scalar columns and fetch or decode payload values only for surviving rows.
+
+**Efficient plan** — Look for the scalar filter below the payload projection. Compare MAP pages touched with pages containing hits. When the same pages are touched, vary hit density and inspect CPU or decoder counters to test for work saved inside a page.
+
+**Why this query** — [Q09](#q09-selective-count-without-a-payload) establishes the filter cost. [Q15](#q15-absent-event-with-a-wide-payload) has no surviving rows. Q10 forces correct reconstruction of real payloads even when most rows are rejected.
 
 **What are we looking for?**
 
@@ -395,6 +493,12 @@ Return launch details for the selected PowerShell executable names whose command
 
 **Purpose** — Test a selective executable and event filter combined with a regex on a long string.
 
+**Optimization under test** — Cheap predicates before expensive string matching. Restrict regex evaluation to eligible process launches.
+
+**Efficient plan** — Look for class and activity restrictions at the scan, executable filtering and a residual `RLIKE` on the command. Use the positive fixtures and CPU measurements to check the path. Printed predicate order alone is inconclusive.
+
+**Why this query** — [Q08](#q08-command-line-regex-rules) counts many patterns on the whole input. Q11 tests a single search with narrow eligibility and returns the command text for inspection.
+
 **What are we looking for?**
 
 - **Can the engine reject unrelated event types and executables before evaluating the long regex?** Inspect pushed filters and residual expressions.
@@ -422,6 +526,12 @@ WHERE {powershell_scope}
 Return individual launches for which no network contact from the same customer, machine and process falls in the next five minutes.
 
 **Purpose** — Test correlated `NOT EXISTS` with equality keys and a time range.
+
+**Optimization under test** — Decorrelation of `NOT EXISTS` into an anti join with a time condition. A launch can be discarded as soon as one qualifying contact is found.
+
+**Efficient plan** — Look for `LeftAnti` on customer, machine and process ID. Apply the half-open five-minute interval inside the join. Keep each launch separate, including launches that reuse a process ID.
+
+**Why this query** — [Q04](#q04-process-launches-with-network-activity) compares the earliest timestamps per identity. Q12 checks each launch against every possible contact in its own window, so subtracting [Q04](#q04-process-launches-with-network-activity) from the launch count gives the wrong test.
 
 **What are we looking for?**
 
@@ -467,6 +577,12 @@ Expand the attribute MAP into key/value rows, keep the two selected HTTP keys an
 
 **Purpose** — Measure the cost of expanding a collection before filtering and regrouping.
 
+**Optimization under test** — Filter placement around collection expansion. The event type is known before expansion and each key becomes available as an entry is produced.
+
+**Efficient plan** — Restrict the source rows first, retain only the needed entry fields, then filter keys next to `Generate` and partially count by type and key before shuffling. Watch for large intermediate row counts.
+
+**Why this query** — [Q06](#q06-two-attribute-lookups-in-one-scan) directly probes values for two keys. Q13 counts occurrences even when those values differ. [Q39](#q39-expand-and-group-http-headers) expands an array of structs and also consumes element values.
+
 **What are we looking for?**
 
 - **How many intermediate rows does expansion create?** A small result can hide a large number of generated entries. Inspect `Generate` and where the key filter sits.
@@ -496,13 +612,26 @@ For each process identity, return the earliest launch, DNS lookup and network co
 
 **Purpose** — Stress three scans, pre-aggregation and a three-way self-join while bounding output multiplicity.
 
+**Optimization under test** — Join ordering and reuse of reduced inputs in a three-way self-join. Each extra branch can increase both scan cost and the amount of data carried through the next join.
+
+**Efficient plan** — Pre-aggregate each branch by customer, machine and process ID. Join the reduced branches, checking each five-minute condition as soon as its timestamps are available. Look for two keyed joins and inspect the build sizes.
+
+**Why this query** — Every Q14 identity qualifies for [Q04](#q04-process-launches-with-network-activity). Q14 additionally requires both first DNS and first network contact in the launch window, in either order. The counts still cover the whole identity group. Use [Q04](#q04-process-launches-with-network-activity) to isolate the single-join case.
+
 **What are we looking for?**
 
 - **Do the three branches shrink before the joins?** Each should have at most one row per customer, machine and process ID. Raw joins could multiply DNS and network events.
 - **Does the extra DNS branch change the join order, build sides or bytes read?** Compare the plan with [Q04](#q04-process-launches-with-network-activity) before interpreting time differences.
 - **Are both earliest observations inside the five-minute interval?** Either can happen first. The reported counts include all events in each group.
 
-**Local example** — Both [Q04](#q04-process-launches-with-network-activity) and Q14 returned 480 identities here. Q14 used two broadcast hash joins and read 444,809 bytes, compared with one join and 297,311 bytes for [Q04](#q04-process-launches-with-network-activity).
+**Local example** — A check of the pinned input found the same 480 identities and network counts in [Q04](#q04-process-launches-with-network-activity) and Q14. The extra DNS scan and join still increased stream bytes. The time conditions and output columns also differ.
+
+| Local Spark measure | [Q04](#q04-process-launches-with-network-activity) | Q14 |
+|---|---:|---:|
+| Event scans | 2 | 3 |
+| Broadcast hash joins | 1 | 2 |
+| Stream bytes | 297,311 | 444,809 |
+| Output identities | 480 | 480 |
 
 <details>
 <summary>SQL template</summary>
@@ -553,6 +682,12 @@ Request an event ID and its attribute digest for a verified-absent ID that survi
 
 **Purpose** — Find out how much payload work remains when the scalar predicate accepts no rows.
 
+**Optimization under test** — Complete rejection before materializing a wide column. A reader can skip the MAP when the separate event-ID predicate finds no rows.
+
+**Efficient plan** — Check which files and row groups survived statistics pruning. Within retained groups, an ID-only pass could reject every row and avoid MAP data reads. Zero output proves only that no row passed.
+
+**Why this query** — [Q17](#q17-point-lookup-with-progressively-stronger-filters) reconstructs one known event. [Q10](#q10-payloads-for-the-selective-count) reconstructs many. Q15 removes all legitimate payload output work and reveals any reads that remain.
+
 **What are we looking for?**
 
 - **Did the lookup actually reach the reader?** Check `zero-match-selection.json` for files whose bounds admit the absent ID, then inspect files opened and the scan plan.
@@ -583,6 +718,12 @@ Use [Q16](#q16-metadata-and-numeric-scan-baselines) to establish scan baselines,
 Count all events in `base`. In `numeric`, sum activity and severity separately over the same snapshot.
 
 **Purpose** — Distinguish a count that the engine may answer from metadata from a query that needs numeric values.
+
+**Optimization under test** — Aggregate pushdown into Iceberg metadata. An eligible snapshot can supply row counts without opening data files.
+
+**Efficient plan** — For `count(*)`, look for a metadata result such as Spark's `LocalTableScan` and confirm zero Parquet stream bytes. The numeric case should scan the two required fields and merge partial sums. Check snapshot and delete semantics before trusting a metadata count.
+
+**Why this query** — [Q09](#q09-selective-count-without-a-payload) has a row-level predicate that can require reading data. Q16 separates the cheapest possible table count from the cost of actually scanning numeric values.
 
 **What are we looking for?**
 
@@ -615,6 +756,12 @@ FROM {table};
 Fetch one existing event and its payload digest. Start with the ID, then add the customer, event type and machine cumulatively.
 
 **Purpose** — Separate the effect of knowing the partition key from extra predicates on sorted columns.
+
+**Optimization under test** — Progressive pruning of a point lookup by partition, file and finer-grained statistics. The target event stays fixed as more of its location becomes known.
+
+**Efficient plan** — Compare the same scan and projection as the predicates grow. The customer key can eliminate buckets. The leading sort keys can then narrow the remaining ranges. Use file and page counts to see which step helped.
+
+**Why this query** — [Q15](#q15-absent-event-with-a-wide-payload) is a miss. Q17 must return one exact payload. Its direct Parquet probes separately test Bloom filters and dictionaries, while [Q49](#q49-file-activity-for-one-busy-machine) tests a whole run of machine events.
 
 **What are we looking for?**
 
@@ -673,6 +820,12 @@ Read the first 2, 20, 200 or all fields for one customer in the first ten minute
 
 **Purpose** — Measure how the cost grows as a scan requests more columns and eventually consumes the MAP.
 
+**Optimization under test** — Physical column pruning as projection width grows. A reader still needs filter columns even when the caller omits them from the result.
+
+**Efficient plan** — Check each scan schema for the requested fields plus the customer and time filters. The MAP should appear only when requested. Compare bytes, CPU and sink cost at a fixed row count.
+
+**Why this query** — [Q07](#q07-wide-customer-read) is the all-fields endpoint of this sweep. The 2-, 20- and 200-field cases reveal where the cost changes. [Q35](#q35-http-leaf-and-nested-field-pruning) varies fields inside a complex column.
+
 **What are we looking for?**
 
 - **Do bytes track the requested width?** Check that only output columns and fields needed for filtering appear in the scan schema.
@@ -708,6 +861,12 @@ WHERE cid = {customer}
 Return the 100 latest events for the customer of the busiest machine. The base case returns time, ID, event type and severity.
 
 **Purpose** — Test bounded sorting on raw events and whether the reader can defer wide payload work until it knows the winners.
+
+**Optimization under test** — Bounded Top N with a deterministic tie breaker. Each partition can keep its best 100 candidates for the final merge.
+
+**Efficient plan** — Look for `TakeOrderedAndProject` or a comparable bounded merge on descending time and ascending ID. Compare the wide and key-only cases for evidence of early payload reads. A bounded candidate set can still require scanning every qualifying event.
+
+**Why this query** — [Q54](#q54-any-100-events-for-a-customer) can stop after any 100 matches. Q19 must rule out newer events elsewhere. [Q46](#q46-global-event-ordering) orders every output row across all customers.
 
 **What are we looking for?**
 
@@ -746,6 +905,12 @@ Count distinct event IDs and distinct machines for each customer.
 
 **Purpose** — Measure the cost of maintaining two different sets of distinct values in a single aggregation.
 
+**Optimization under test** — Multiple exact distinct aggregates sharing a scan. Event IDs are nearly all different, while many events reuse the same machine ID.
+
+**Efficient plan** — Project the three identifiers once. Spark can use `Expand` to tag the two distinct sets, deduplicate within each set, then merge by customer. Check intermediate rows and spill. Other engines may keep separate states per group.
+
+**Why this query** — [Q03](#q03-machines-contacting-each-destination) combines one distinct count with a row count. Q20 must preserve two separate notions of uniqueness. [Q29](#q29-approximate-machine-count-and-activity-percentile) provides an approximate machine count at a different grouping level.
+
 **What are we looking for?**
 
 - **How does the engine maintain two independent distinct sets?** Look for row expansion, deduplication stages and extra exchanges compared with [Q03](#q03-machines-contacting-each-destination).
@@ -772,6 +937,12 @@ GROUP BY cid;
 For each customer and machine, return the maximum count of events with severity from 4 through 6 in any trailing 100-event window.
 
 **Purpose** — Test a bounded row window followed by a second aggregation.
+
+**Optimization under test** — Incremental evaluation of a sliding row window. A running sum can add the incoming severity flag and remove the flag that leaves the frame.
+
+**Efficient plan** — Keep each machine's rows together, sort once by time and event ID, evaluate the current and preceding 99 rows, then reduce to one peak per machine. Check for an extra sort or redistribution between stages.
+
+**Why this query** — [Q05](#q05-change-in-activity-between-observed-minutes) sorts pre-aggregated minutes and reads one predecessor. Q21 sorts the individual events and maintains a moving 100-event frame over them.
 
 **What are we looking for?**
 
@@ -807,6 +978,12 @@ GROUP BY cid, sid;
 Filter file events by a calibrated path suffix, group by lowercase filename, retain groups with at least two events and return the most frequent 100.
 
 **Purpose** — Exercise suffix matching, string normalization, a post-aggregation filter and ordered limiting together.
+
+**Optimization under test** — String predicate evaluation and early reduction before ranking. A leading wildcard limits what simple filename bounds can eliminate.
+
+**Efficient plan** — Restrict to file events, test the path suffix and group by normalized filename. Apply `HAVING` after counts are complete, then feed only qualifying groups into a bounded Top N.
+
+**Why this query** — [Q02](#q02-most-frequently-launched-executables) ranks launch counts without a minimum frequency. Q22 tests the order of suffix matching, normalization and frequency filtering. Returning fewer than 100 names can be correct.
 
 **What are we looking for?**
 
@@ -844,6 +1021,12 @@ Join every event to the machine inventory by customer and machine, then count ev
 
 **Purpose** — Test a fact-to-dimension join with an explicit request to broadcast the inventory.
 
+**Optimization under test** — Broadcasting a small dimension to avoid redistributing the event table on machine keys.
+
+**Efficient plan** — Project only the required inventory columns, broadcast that side when it fits and probe on both `cid` and `sid`. Distinguish the broadcast from a later exchange by department and event type.
+
+**Why this query** — [Q24](#q24-events-on-critical-machines) uses inventory attributes to reject events. Q23 needs the department value for every matched event, so a membership test alone cannot produce its result.
+
 **What are we looking for?**
 
 - **Did Spark broadcast the inventory?** Check for `BroadcastHashJoin` and confirm that the build side contains machine records. A SQL hint alone cannot confirm the strategy.
@@ -874,6 +1057,12 @@ Select critical inventory machines in a calibrated region, join them to events a
 
 **Purpose** — Check whether a selective dimension filter reduces work on the larger event input.
 
+**Optimization under test** — Runtime filtering from a selective dimension. The chosen region and criticality exist only in inventory, so the useful machine keys become known during execution.
+
+**Efficient plan** — Filter inventory before building the join. Look for a runtime predicate reaching the event scan and check actual event files and bytes. A customer filter can still cover all buckets if the chosen machines are scattered.
+
+**Why this query** — [Q33](#q33-critical-machines-through-a-semi-join) expresses the same membership test as a semi join. Inventory keys are unique here, so their grouped counts must match. Compare whether both plans reduce the fact scan equally.
+
 **What are we looking for?**
 
 - **Can the small inventory side tell the event reader which customers to skip?** Inspect the scan for a runtime filter on `cid`.
@@ -881,6 +1070,13 @@ Select critical inventory machines in a calibrated region, join them to events a
 - **Does the join preserve event counts?** Compare the complete result with [Q33](#q33-critical-machines-through-a-semi-join) using the same region and critical-machine flag.
 
 **Local example** — The plan contained a customer pruning expression, but the trace still touched all four event files. Both Q24 and [Q33](#q33-critical-machines-through-a-semi-join) returned the same 14 event-type groups.
+
+| Local Spark measure | Q24 inner join | [Q33](#q33-critical-machines-through-a-semi-join) semi join |
+|---|---:|---:|
+| Event files touched | 4 | 4 |
+| Stream bytes across inputs | 233,989 | 233,989 |
+| Shuffle bytes written | 911 | 911 |
+| Event-type groups | 14 | 14 |
 
 <details>
 <summary>SQL template</summary>
@@ -905,6 +1101,12 @@ GROUP BY e.eventtype;
 Join events to the independently stored enrichment rows by event ID. Return counts and summed risk by customer and classification.
 
 **Purpose** — Establish the cost of a large join when the event table is organized by customer and the enrichment table by event ID.
+
+**Optimization under test** — Repartitioning for a large equijoin between differently organized tables. The merge hint makes the movement and ordering of join keys visible.
+
+**Efficient plan** — Project only needed columns, repartition by `eventid` where necessary, sort each side locally and merge. Count join exchanges separately from the later exchange for customer and classification totals.
+
+**Why this query** — [Q32](#q32-join-with-aligned-event-id-buckets) repeats the same calculation with compatible event-ID buckets. Identical results make this pair useful for measuring the shuffle saved and any additional scan cost.
 
 **What are we looking for?**
 
@@ -934,6 +1136,12 @@ GROUP BY e.cid, x.classification;
 Compute the maximum risk per classification, join it back to every enrichment row and sum each row's distance from that maximum.
 
 **Purpose** — Test the effect of a very common key on a many-to-one join and the following aggregation.
+
+**Optimization under test** — Handling a hot join key. A single frequent classification can concentrate most of the work in one partition even when the other input has few rows.
+
+**Efficient plan** — Compute one maximum per classification before joining. With the merge hint, inspect repartitioning by classification, the largest task and spill. If skew splitting is enabled elsewhere, check whether it reduces the longest task while preserving counts.
+
+**Why this query** — [Q25](#q25-event-enrichment-by-id) joins on high-cardinality event IDs. Q26 deliberately concentrates rows on a few keys. A small final result can hide a severely imbalanced join.
 
 **What are we looking for?**
 
@@ -969,6 +1177,12 @@ Start from all inventory machines and return those without a matching event befo
 
 **Purpose** — Test a left outer join with a time condition inside the join and an unmatched-row filter.
 
+**Optimization under test** — Preservation of unmatched rows through an outer join. The early-time restriction applies to the event side while inventory supplies the complete population.
+
+**Efficient plan** — Filter event times before building the right side. Look for a keyed `LeftOuter` followed by the null test, or a valid anti-join rewrite. Retain idle machines as well as machines whose first event is later.
+
+**Why this query** — [Q12](#q12-launches-without-a-network-contact) starts from observed launches. Q27 can return machines that never produced a single event. Moving the time condition into a post-join filter would lose those rows.
+
 **What are we looking for?**
 
 - **Does the query preserve the full inventory on the left?** Machines with no events must be eligible for the result.
@@ -999,6 +1213,12 @@ WHERE e.eventid IS NULL;
 Rank versions for each enriched event by descending version number and retain the first row.
 
 **Purpose** — Measure per-key ordering and deduplication of versioned data.
+
+**Optimization under test** — Per-key Top 1 pruning for versioned data. Each partition can discard older versions of an event before sending its best candidate onward.
+
+**Efficient plan** — Look for partial and final `WindowGroupLimit` around the event-ID exchange, or an equivalent per-key maximum that retains the winning row. Check that the risk score belongs to the selected version.
+
+**Why this query** — [Q19](#q19-latest-events-for-a-customer) keeps 100 winners for one customer. Q28 keeps one winner for every event ID. A single global limit would discard valid events.
 
 **What are we looking for?**
 
@@ -1032,6 +1252,12 @@ Count events per active machine, then estimate the number of active machines and
 
 **Purpose** — Measure the accuracy and cost of approximate aggregates after an exact grouping.
 
+**Optimization under test** — Mergeable approximate states for distinct counting and quantiles. The exact per-machine event totals must be complete before they enter the percentile calculation.
+
+**Efficient plan** — Group by machine first, build partial sketches over the resulting rows and merge the states. Compare CPU, state size and the observed rank error against the reference, including ties at the percentile.
+
+**Why this query** — [Q20](#q20-two-exact-distinct-counts) measures exact distinct sets per customer. Q29 estimates a global machine count and an activity percentile. The change in grouping and the extra statistic prevent a direct speedup claim.
+
 **What are we looking for?**
 
 - **How close is the estimated machine count?** Compare with the exact active population. The allowed absolute error is the larger of one machine or 10% of the exact count.
@@ -1063,13 +1289,26 @@ Produce customer/type/minute counts, customer/type subtotals, customer totals an
 
 **Purpose** — Assess the cost of expanding rows into several grouping levels in a single aggregation.
 
+**Optimization under test** — Sharing one scan across four aggregation levels. Spark's `Expand` gives each input row four logical contributions before partial aggregation.
+
+**Efficient plan** — Read the same three columns as [Q01](#q01-event-counts-by-minute) once. Look for `Expand`, a partial aggregate keyed by level and surviving dimensions, an exchange and a final aggregate. Four contributions per row do not imply four scans or four times the shuffle.
+
+**Why this query** — Level 0 reproduces [Q01](#q01-event-counts-by-minute) exactly after dropping the level ID and aligning the count name. Levels 1, 3 and 7 add customer/type, customer and grand totals. The grand total crosses customer buckets, so [Q01](#q01-event-counts-by-minute) is the baseline for the extra work.
+
 **What are we looking for?**
 
 - **Can one scan produce all four levels?** Compare the scan schema and input bytes with [Q01](#q01-event-counts-by-minute), then look for row expansion before aggregation.
 - **How much work do the subtotals add?** Check shuffle volume and peak memory. A grand total needs contributions from every customer.
 - **Do the levels reconcile?** Expect IDs 0, 1, 3 and 7. Detail rows should reproduce [Q01](#q01-event-counts-by-minute) after removing the level ID. Each level must sum to the event count. Summing all four levels together quadruples it.
 
-**Local example** — [Q01](#q01-event-counts-by-minute) and Q30 each read 264,748 bytes. Q30 produced 3,559 rows including 221 additional subtotal and total rows, and wrote 29,866 shuffle bytes.
+**Local example** — The four projections in Spark’s `Expand` imply 40,000 logical contributions from 10,000 input events. Partial aggregation reduces what crosses the exchange. A check of the pinned data matched all 3,338 detail rows to [Q01](#q01-event-counts-by-minute) and found 221 extra subtotal and total rows.
+
+| `level_id` | Grouping keys retained | Output rows | Sum of event counts |
+|---:|---|---:|---:|
+| 0 | Customer, type and minute, as in [Q01](#q01-event-counts-by-minute) | 3,338 | 10,000 |
+| 1 | Customer and type | 204 | 10,000 |
+| 3 | Customer | 16 | 10,000 |
+| 7 | Grand total | 1 | 10,000 |
 
 <details>
 <summary>SQL template</summary>
@@ -1093,6 +1332,12 @@ GROUP BY GROUPING SETS ((cid, eventtype, minute), (cid, eventtype), (cid), ());
 Filter to HTTP events, join machine inventory and event enrichment, then report counts and risk by department and classification.
 
 **Purpose** — Test join ordering when a selective fact filter and two different join keys compete.
+
+**Optimization under test** — Join ordering when a selective fact scan feeds two joins on different keys. An early reduction can make the next join cheaper.
+
+**Efficient plan** — Push the HTTP filter below both joins and project only the necessary keys and measures. Inspect which side is built at each join, the size of the first result and whether the second join needs redistribution.
+
+**Why this query** — [Q23](#q23-events-by-inventory-department) and [Q25](#q25-event-enrichment-by-id) isolate the inventory and enrichment joins. Q31 combines them on a filtered fact stream, so the best first join depends on size and selectivity.
 
 **What are we looking for?**
 
@@ -1126,6 +1371,12 @@ GROUP BY m.department, x.classification;
 Repeat [Q25](#q25-event-enrichment-by-id) using the flat event table whose event-ID buckets align with the enrichment table.
 
 **Purpose** — Test whether the engine can use compatible storage partitioning to avoid repartitioning for the join.
+
+**Optimization under test** — Storage-partitioned joining. Matching Iceberg bucket transforms can put corresponding event IDs together without a new hash exchange.
+
+**Efficient plan** — Look for compatible scan grouping on both sides and no `Exchange` on `eventid` before the join. Local sorts can remain for the merge, and a later aggregation can still shuffle.
+
+**Why this query** — [Q25](#q25-event-enrichment-by-id) computes the same groups and risk sums from a customer-bucketed input. Q32 changes the physical layout to separate the benefit of avoiding exchanges from changes in read volume.
 
 **What are we looking for?**
 
@@ -1163,6 +1414,12 @@ Count events whose customer and machine have a matching critical inventory row i
 
 **Purpose** — Test an existence check when the result needs no inventory columns.
 
+**Optimization under test** — Existence-only matching with a semi join. The build side can retain just the eligible machine keys and each event contributes at most once.
+
+**Efficient plan** — Filter the inventory and look for a `LeftSemi` join on both identity keys. Check whether the runtime filter reaches the event scan and whether duplicate inventory keys could multiply output rows.
+
+**Why this query** — [Q24](#q24-events-on-critical-machines) uses an inner join and relies on unique inventory keys for identical counts. Q33 expresses existence directly, which remains safe even if a key occurs more than once.
+
 **What are we looking for?**
 
 - **Does the engine emit a left semi join?** Check that only qualifying left-side events flow into the aggregate and the right side supplies membership keys.
@@ -1194,6 +1451,12 @@ GROUP BY e.eventtype;
 Join each event to the machine's department history using customer, machine and the event timestamp, then count events by department.
 
 **Purpose** — Test an equality join with a validity interval and a change of ownership halfway through the hour.
+
+**Optimization under test** — Temporal join evaluation using equality keys to narrow candidates before testing a validity interval.
+
+**Efficient plan** — Join by customer and machine first, then evaluate `valid_from <= eventtime` and `eventtime < valid_until` on matching history rows. Check for a keyed join and exactly one valid interval at the handover.
+
+**Why this query** — [Q23](#q23-events-by-inventory-department) assigns the current department to every event. Q34 must use the department at event time. Their department totals can differ while the overall number of assigned events remains equal.
 
 **What are we looking for?**
 
@@ -1231,6 +1494,12 @@ Return each HTTP event ID and its domain across all four representations.
 
 **Purpose** — Test how much of a complex column the reader requests for a single leaf.
 
+**Optimization under test** — Nested column pruning. A typed struct can expose a single leaf to the reader. A MAP key or VARIANT path may require reading a wider physical representation.
+
+**Efficient plan** — Inspect the scan schema for `http.domain` and the filter and output columns. Compare stream bytes with the full HTTP object. For the header diagnostics, check whether omitting the value child saves any reads.
+
+**Why this query** — [Q18](#q18-projection-width) drops entire columns. Q35 asks whether the reader can drop siblings inside one column. [Q36](#q36-http-domain-filter) uses the same domain as a predicate and produces a count.
+
 **What are we looking for?**
 
 - **Can the reader request just the domain?** Inspect the nested scan schema for `http.domain`, then compare with the full five-field HTTP projection for the same IDs.
@@ -1267,6 +1536,12 @@ Count HTTP requests for a frequent domain selected from the data.
 
 **Purpose** — Compare filtering on a typed child field, a MAP entry and a path inside VARIANT with minimal output cost.
 
+**Optimization under test** — Predicate pushdown on a nested value. Field representation determines whether the scan can use domain statistics or must evaluate an extraction on each candidate row.
+
+**Efficient plan** — Apply the HTTP restriction early and look for the domain equality in the scan filters. A residual filter may remain for correctness. Merge partial counts and compare actual bytes across layouts.
+
+**Why this query** — [Q35](#q35-http-leaf-and-nested-field-pruning) returns every HTTP domain. [Q42](#q42-selective-http-payload-retrieval) returns payload fields for the same matches as Q36. [Q55](#q55-large-domain-watchlists) replaces equality with a large list and uses a different set of matching domains.
+
 **What are we looking for?**
 
 - **How much data must the engine read to evaluate one domain equality?** Compare the requested field paths and bytes across MAP, NESTED, VARIANT and MIXED.
@@ -1294,6 +1569,12 @@ WHERE eventtype = 'http_activity'
 Count HTTP requests whose category array contains the string `store`.
 
 **Purpose** — Measure the cost of testing array membership, including conversion from JSON text on the MAP path.
+
+**Optimization under test** — Array membership without multiplying rows. Once a matching category is found, the remaining elements need no further comparisons.
+
+**Efficient plan** — Read the category array, apply `array_contains` within each request and merge partial counts. Inspect the MAP expression for JSON parsing. The absence of `Generate` confirms row preservation, while early exit inside the array needs separate evidence.
+
+**Why this query** — [Q38](#q38-filter-and-transform-header-arrays) must produce all matching elements. [Q55](#q55-large-domain-watchlists) checks one scalar against a constant list. Q37 searches a different stored array in each row for one constant.
 
 **What are we looking for?**
 
@@ -1323,6 +1604,12 @@ For each HTTP event, keep headers whose names start with `X-Tag-`, uppercase the
 
 **Purpose** — Test higher-order functions on arrays of structs while retaining one output row per request.
 
+**Optimization under test** — Higher-order array evaluation without exploding and rebuilding the collection. Only the selected header values need case conversion.
+
+**Efficient plan** — Filter by header name, transform matching values in array order and serialize the resulting array in a projection. Look for one output per HTTP event and no regrouping exchange. Check empty arrays separately from missing ones.
+
+**Why this query** — [Q37](#q37-category-membership) needs a Boolean. Q38 preserves every matching value and its order. [Q39](#q39-expand-and-group-http-headers) deliberately expands the headers because its groups span requests.
+
 **What are we looking for?**
 
 - **Can the engine filter and transform header elements without expanding the number of event rows?** Look for array expressions and check output cardinality.
@@ -1350,6 +1637,12 @@ Expand each header array into individual rows, then count occurrences and sum va
 
 **Purpose** — Measure row multiplication and the shuffle needed to regroup a repeated field.
 
+**Optimization under test** — Local aggregation after row expansion. Repeated header names can be combined before data moves between partitions.
+
+**Efficient plan** — Filter to HTTP events, expand each array once with `Generate`, then compute partial counts and value lengths by name. Check how many expanded rows reach the exchange after local aggregation.
+
+**Why this query** — [Q40](#q40-reduce-headers-inside-each-event) can reproduce the grand total of characters without expanding rows, but it groups by customer and cannot answer the per-name question. [Q43](#q43-join-expanded-headers-to-known-domains) also expands headers and then joins a filtered subset.
+
 **What are we looking for?**
 
 - **How large does the intermediate result become?** Compare the number of header entries with the request count and the much smaller set of final names.
@@ -1357,6 +1650,14 @@ Expand each header array into individual rows, then count occurrences and sum va
 - **Do lengths reconcile?** Missing and empty arrays add no header rows. Sum character totals across all names and compare with [Q40](#q40-reduce-headers-inside-each-event) across all customers.
 
 **Local example** — The 1,200 requests contained 6,449 header entries and produced 128 name groups. The header values contained 47,734 characters in total.
+
+| MAP measure | Q39 expand | [Q40](#q40-reduce-headers-inside-each-event) reduce |
+|---|---:|---:|
+| HTTP requests | 1,200 | 1,200 |
+| Output groups | 128 | 16 |
+| Total header value characters | 47,734 | 47,734 |
+| Stream bytes | 12,104,122 | 12,106,830 |
+| Shuffle bytes written | 1,235 | 0 |
 
 <details>
 <summary>SQL template</summary>
@@ -1378,6 +1679,12 @@ GROUP BY h.name;
 Sum header value lengths within each request and then aggregate those lengths by customer.
 
 **Purpose** — Compare per-row array reduction with [Q39](#q39-expand-and-group-http-headers)'s expansion and regrouping.
+
+**Optimization under test** — Reduction inside each row. An accumulator can traverse the header values once and emit one scalar per event.
+
+**Efficient plan** — Look for an array `aggregate` expression feeding a sum by customer, with no `Generate`. If the scan preserves customer grouping, both stages of the customer sum can stay local.
+
+**Why this query** — [Q39](#q39-expand-and-group-http-headers) needs one group per header name. Q40 can exploit the existing customer buckets. Compare the total characters across groups, since the group keys and output rows differ.
 
 **What are we looking for?**
 
@@ -1407,6 +1714,12 @@ Group HTTP requests by domain and user agent, counting requests and summing URL 
 
 **Purpose** — Test multiple field extractions in the same scan with two string grouping keys.
 
+**Optimization under test** — Reuse of field extraction across grouping and aggregation. Two string keys determine how many groups each task must retain.
+
+**Efficient plan** — Extract the domain, agent and URL from the same HTTP scan. Compute lengths and partial counts locally, then exchange grouped states by domain and agent. Inspect the scan schema and peak memory as key cardinality grows.
+
+**Why this query** — [Q42](#q42-selective-http-payload-retrieval) extracts the same three fields for selected requests. Q41 uses all HTTP requests and groups by two of the fields. [Q44](#q44-domains-with-the-most-distinct-urls) adds URL deduplication and ranking.
+
 **What are we looking for?**
 
 - **What happens when one query needs all three storage representations?** In MIXED, confirm that the scan requests the typed domain, MAP user agent and VARIANT URL.
@@ -1434,6 +1747,12 @@ GROUP BY {domain}, {agent};
 Apply [Q36](#q36-http-domain-filter)'s domain filter and return ID, domain, user agent and URL for every matching request.
 
 **Purpose** — Measure the incremental cost of retrieving sibling fields after a selective filter.
+
+**Optimization under test** — Late retrieval of sibling fields. A reader may decide which requests qualify from the domain before fetching the user agent and URL.
+
+**Efficient plan** — Look for the domain filter below the final projection. On MIXED, check whether evaluating the typed domain first reduces reads of the MAP and VARIANT payloads. Use byte ranges to verify savings.
+
+**Why this query** — [Q36](#q36-http-domain-filter) supplies the matched count on each layout. Q42 must produce that many complete rows. [Q10](#q10-payloads-for-the-selective-count) tests a similar idea with scalar predicates and a complete MAP payload.
 
 **What are we looking for?**
 
@@ -1469,6 +1788,12 @@ WHERE eventtype = 'http_activity'
 Expand HTTP headers, retain entries named `Host`, join their values to the distinct domain table and count matches by domain.
 
 **Purpose** — Measure filtering and joining after a collection has expanded into many rows.
+
+**Optimization under test** — Early reduction of expanded rows before joining a small dictionary. Only the Host values need a domain lookup.
+
+**Efficient plan** — Restrict to HTTP events, discard non-Host entries at or immediately after expansion, then probe the domain table. Broadcast the dictionary when small and combine counts locally before the final exchange.
+
+**Why this query** — [Q39](#q39-expand-and-group-http-headers) processes every header. Q43 measures how effectively the engine can narrow that larger stream before a join. [Q23](#q23-events-by-inventory-department) joins scalar keys that already exist in the source rows.
 
 **What are we looking for?**
 
@@ -1506,6 +1831,12 @@ For each domain, count distinct URLs and sum response body bytes, then rank the 
 
 **Purpose** — Combine nested string extraction, exact distinct aggregation, a scalar sum and a bounded sort.
 
+**Optimization under test** — Exact URL deduplication combined with a sum that must retain every response, followed by bounded ranking.
+
+**Efficient plan** — Combine response bytes by domain and URL before merging distinct URL keys across tasks. Finish the domain totals before selecting the top 100 with the domain tie breaker. Verify repeated URLs still contribute all their bytes.
+
+**Why this query** — [Q03](#q03-machines-contacting-each-destination) combines a distinct count with a row count on scalar keys. Q44 extracts long URL strings and adds a final ranking. [Q41](#q41-group-by-domain-and-user-agent) needs neither distinct URLs nor a ranking.
+
 **What are we looking for?**
 
 - **Does the engine compute an exact distinct URL count and a regular byte sum in the same aggregation?** Inspect intermediate grouping keys, memory and exchanges.
@@ -1540,6 +1871,12 @@ For each customer, sum inbound plus outbound bytes and separately sum the record
 
 **Purpose** — Test arithmetic and conditional aggregation on narrow numeric fields.
 
+**Optimization under test** — Shared arithmetic and conditional aggregation. A single pass can maintain both byte totals without splitting the scan by port.
+
+**Efficient plan** — Push down the network event filter and read only customer, port and byte fields plus the filter column. Keep the port test inside its sum and combine both totals by customer in one aggregation.
+
+**Why this query** — [Q03](#q03-machines-contacting-each-destination) reads the same event class and groups by destination across customers. Q45 keeps customer grouping and measures numeric expression work without distinct state.
+
 **What are we looking for?**
 
 - **Can a single narrow scan feed both sums?** Check that only the customer, event type, port and required byte counters enter the scan.
@@ -1567,7 +1904,13 @@ GROUP BY cid;
 
 Return event time, ID, customer and machine for every event, ordered by time and then ID.
 
-**Purpose** — Model a chronological export across all customers. The input is sorted by event type, customer and machine before time. This forces the engine to establish a new global order. Use this stress test to study range partitioning, shuffle and spill. For interactive previews use [Q54](#q54-any-100-events-for-a-customer) or [Q19](#q19-latest-events-for-a-customer).
+**Purpose** — Model a chronological export across all customers and measure the cost of producing the complete ordered result.
+
+**Optimization under test** — Range partitioning and full sorting. The storage order starts with event type, so per-file time order cannot establish a single chronological stream.
+
+**Efficient plan** — Project the four required fields, distribute nonoverlapping ranges of time and ID, then sort each range. Check order across partition boundaries, shuffle volume, memory and disk spill as the input grows.
+
+**Why this query** — [Q19](#q19-latest-events-for-a-customer) can discard all but the latest 100 candidates. [Q54](#q54-any-100-events-for-a-customer) can stop at any 100 matches. Q46 must consume every event in global order, which makes it a distributed stress test.
 
 **What are we looking for?**
 
@@ -1595,6 +1938,12 @@ ORDER BY eventtime, eventid;
 Combine HTTP event IDs and all event IDs for one customer with `UNION ALL`, then remove duplicates.
 
 **Purpose** — Test the cost of reading overlapping branches and enforcing uniqueness across them.
+
+**Optimization under test** — Early duplicate elimination for overlapping branches. A local reduction can shrink the data sent to the global distinct stage.
+
+**Efficient plan** — Apply each branch's filter near its scan, carry only `eventid` through `Union` and deduplicate by ID across partitions. A single scan with an OR predicate can also work if it preserves distinct semantics.
+
+**Why this query** — [Q20](#q20-two-exact-distinct-counts) counts distinct values within each customer. Q47 must emit the unique IDs themselves and remove duplicates that cross branch boundaries, including HTTP events for the chosen customer.
 
 **What are we looking for?**
 
@@ -1625,6 +1974,12 @@ FROM (
 Count HTTP requests whose latency is strictly greater than the average HTTP latency for the same customer.
 
 **Purpose** — Check how the optimizer handles a correlated scalar aggregate.
+
+**Optimization under test** — Decorrelation of a scalar subquery. All requests for one customer share the same average, so computing it once can replace repeated work.
+
+**Efficient plan** — Look for one aggregate by customer over HTTP events and a keyed join back to the filtered events, or an equivalent window. Apply the strict latency comparison before counting. Two scans can still avoid per-row subqueries.
+
+**Why this query** — [Q24](#q24-events-on-critical-machines) reads a filter from a separate dimension. Q48 derives its own filter threshold from the fact table. [Q12](#q12-launches-without-a-network-contact) asks only whether a correlated match exists.
 
 **What are we looking for?**
 
@@ -1663,6 +2018,12 @@ Count file events and sum severity for a calibrated customer and machine.
 
 **Purpose** — Establish how much pruning the first three sort keys provide inside surviving row groups.
 
+**Optimization under test** — Parquet page pruning inside surviving row groups. Fixing event type, customer and machine identifies a contiguous portion of the physical sort order.
+
+**Efficient plan** — Check bucket and file pruning first. In the paired Trino scans, look for fewer input positions with column indexes enabled and reconcile the difference with the skipped-row counter. Check bytes independently.
+
+**Why this query** — [Q50](#q50-narrow-time-interval-on-the-same-machine) adds a time interval to this same machine. [Q53](#q53-disjoint-machine-ids) replaces the single machine with two separated IDs. Q49 provides the single-run baseline for both.
+
 **What are we looking for?**
 
 - **How many positions remain after partition, file and row-group pruning?** Use the index-off scan as the baseline for this exact customer, machine and event type.
@@ -1670,6 +2031,14 @@ Count file events and sum severity for a calibrated customer and machine.
 - **Is skipping profitable for a narrow result?** Check physical input bytes and CPU as well as positions. Reading index metadata can outweigh small data-page savings.
 
 **Local example** — Trino returned 267 matches in both modes. Physical input fell from 5,046 positions to 770, yet bytes rose from 378,566 to 396,657. Use [Q50](#q50-narrow-time-interval-on-the-same-machine) to test the last sort key.
+
+| Trino measure | Q49 one machine | [Q50](#q50-narrow-time-interval-on-the-same-machine) plus time | [Q53](#q53-disjoint-machine-ids) two machines |
+|---|---:|---:|---:|
+| Input positions with index off | 5,046 | 5,046 | 5,046 |
+| Input positions with index on | 770 | 770 | 700 |
+| Positions skipped | 4,276 | 4,276 | 4,346 |
+| Input bytes with index off | 378,566 | 402,078 | 378,566 |
+| Input bytes with index on | 396,657 | 415,464 | 396,585 |
 
 <details>
 <summary>SQL template</summary>
@@ -1691,6 +2060,12 @@ WHERE eventtype = 'file_activity'
 Repeat [Q49](#q49-file-activity-for-one-busy-machine) for a half-open interval covering about the middle 5% of the machine's distinct timestamps.
 
 **Purpose** — Test the usefulness of the final sort key when the first three keys are fixed.
+
+**Optimization under test** — Pruning by the last sort key. Time bounds can narrow a machine's run only when the page boundaries and recorded time ranges allow it.
+
+**Efficient plan** — Compare the index-off and index-on scan for Q50 first. Then compare surviving positions with [Q49](#q49-file-activity-for-one-busy-machine). If both scans reach the same pages, the residual time filter can still remove rows without saving page reads.
+
+**Why this query** — [Q49](#q49-file-activity-for-one-busy-machine) selects the entire machine run. Q50 isolates the additional time restriction. [Q52](#q52-equal-selectivity-on-unsorted-ids) returns the same number of events through an unsorted key, providing a locality control.
 
 **What are we looking for?**
 
@@ -1722,6 +2097,12 @@ WHERE eventtype = 'file_activity'
 Use exactly [Q50](#q50-narrow-time-interval-on-the-same-machine)'s predicate and return each event ID with the complete attribute MAP serialized as canonical JSON.
 
 **Purpose** — Test whether page pruning on narrow keys avoids reads of a much larger payload.
+
+**Optimization under test** — Using row ranges selected on narrow keys to avoid fetching unrelated pages of a wide MAP column.
+
+**Efficient plan** — Look for reduced physical input bytes with the page index enabled, alongside fewer scanned positions. Confirm the full canonical payload for every returned ID. Page selection and the number of MAP values decoded are separate measurements.
+
+**Why this query** — [Q50](#q50-narrow-time-interval-on-the-same-machine) uses the identical filters with a narrow aggregate. Q51 makes skipped payload reads visible. Compare the index on and off within each query because the projections and result sinks differ.
 
 **What are we looking for?**
 
@@ -1760,6 +2141,12 @@ WHERE eventtype = 'file_activity'
 Count rows and sum severity in a central range of unsorted event IDs calibrated to match [Q50](#q50-narrow-time-interval-on-the-same-machine)'s row count.
 
 **Purpose** — Use an unsorted column as a negative control for page indexes. This tests how much the physical ordering of matches matters when the number of matches stays fixed.
+
+**Optimization under test** — A negative control for page pruning. Unsorted UUID values can give nearly every page a range overlapping the predicate, even for very few hits.
+
+**Efficient plan** — When the ranges overlap, expect the reader to evaluate the residual predicate across the candidate pages. Check unchanged input positions and measure any extra index bytes. An absent skip counter alone cannot establish zero savings.
+
+**Why this query** — [Q50](#q50-narrow-time-interval-on-the-same-machine) holds the number of hits constant on sorted keys. Q52 changes the matching events and their physical spread. Compare its payload variant with [Q51](#q51-full-map-for-the-time-interval) to see how locality affects wide reads.
 
 **What are we looking for?**
 
@@ -1801,6 +2188,12 @@ Count file events and sum severity for the first and last active machine IDs in 
 
 **Purpose** — Test whether the reader skips pages between separated matches in a sorted column.
 
+**Optimization under test** — Preservation of disjoint ranges through predicate pushdown. The two machine IDs can identify separate page ranges with a gap between them.
+
+**Efficient plan** — Look for both IDs in the scan constraint. With Trino indexes enabled, compare skipped positions with the pages covering each endpoint. Use page ranges to distinguish skipping the gap from pruning pages outside both endpoints.
+
+**Why this query** — [Q49](#q49-file-activity-for-one-busy-machine) tests a single machine. [Q55](#q55-large-domain-watchlists) tests the cost of thousands of literals. Q53 keeps the list at two so the important variable is the distance between IDs in the sorted column.
+
 **What are we looking for?**
 
 - **Can the reader exploit two separated keys?** Look for the two discrete machine IDs in the predicate. Treating them as one broad interval would admit all the IDs in between.
@@ -1830,7 +2223,13 @@ WHERE eventtype = 'file_activity'
 
 Show a preview of one customer's events. Any 100 qualifying events are valid, in any order.
 
-**Purpose** — Find out whether the engine stops reading once it has enough matches. [Q19](#q19-latest-events-for-a-customer) has the same predicate, projection and limit but requires the latest events.
+**Purpose** — Measure the work needed for an interactive preview when the caller accepts any matching events.
+
+**Optimization under test** — Early termination of a filtered scan. Once enough rows qualify, the engine can stop requesting more input.
+
+**Efficient plan** — Look for a terminal limit such as Spark's `CollectLimit` directly above the filtered projection, with no sort. Check how many files and bytes the timed action actually requested. Parallel read-ahead may still touch extra files.
+
+**Why this query** — [Q19](#q19-latest-events-for-a-customer) uses the same customer, projection and limit but must identify the latest events. Q54 permits any qualifying subset, so validation checks membership and cardinality on the rows returned.
 
 **What are we looking for?**
 
@@ -1863,7 +2262,13 @@ LIMIT 100;
 
 Find HTTP event IDs whose domain appears in a literal `IN` list. Run 10, 1,000 and 10,000 distinct domains against both MAP and the typed NESTED domain.
 
-**Purpose** — Isolate the cost of a growing watchlist from changes in the number of matches. The same ten observed domains appear in every list. The extra entries are absent from this snapshot's HTTP traffic.
+**Purpose** — Isolate the cost of a growing watchlist from changes in the number of matches. The same ten observed domains appear in every list. The extra entries are absent from this snapshot’s HTTP traffic.
+
+**Optimization under test** — Efficient membership lookup for a large constant list. Building a reusable set can reduce comparisons per row while increasing SQL processing and setup costs.
+
+**Efficient plan** — Inspect the transition from `IN` to a set lookup such as `INSET`. Check scan pushdown separately. Compare SQL creation time, executor CPU and bytes within each layout while the matching events stay fixed.
+
+**Why this query** — [Q53](#q53-disjoint-machine-ids) uses two sorted machine IDs to test page gaps. Q55 varies list length on the HTTP domain from 10 to 10,000. [Q36](#q36-http-domain-filter) selects one domain and cannot reveal how list construction scales.
 
 **What are we looking for?**
 
