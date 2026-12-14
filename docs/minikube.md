@@ -1,6 +1,6 @@
 # Minikube smoke testing
 
-For Q01–Q55 and the four-layout fixture, use the separate
+For Q01–Q61 and the four-layout fixture, use the separate
 [local analytics launcher](local-analytics.md). It runs Spark directly in Docker
 and leaves this Minikube warehouse untouched.
 

@@ -45,6 +45,11 @@ the counter does not apply or was unavailable.
 | Evidence | Meaning |
 |---|---|
 | `outputRows` | Rows consumed by the sink. For a count query the output has one row even if the predicate matched zero events |
+| `totalScans`, `subqueryScans` | Distinct physical scan nodes, including the subset inside subqueries such as dynamic partition pruning. Check `scans[].subquery` in the JSON report. These are plan counts, independent of file opens. |
+| `aggregateNodes` | Hash, object-hash and sort aggregates in the physical plan. Partial and final aggregates count separately. |
+| `windowNodes`, `sortNodes`, `shuffleExchanges` | Counts of Spark window, sort and shuffle exchange operators. Inspect their keys to identify shared orderings. A local sort can occur without a shuffle. |
+| `windowPartitions`, `largestWindowRows` | Number of logical Q59 groups and size of the busiest group, computed independently from the pinned network events. Check actual task skew separately. |
+| `reusedExchanges`, `reusedSubqueries`, `cacheScans` | Spark reuse operators and scans of cached relations. Check which intermediate each operator serves before claiming [CTE reuse](local-analytics.md#cte-reuse-and-materialization). |
 | `matches`, `matchingMapPages`, `valuePageBytes` | Calibrated matching events, aligned MAP pages containing them and compressed MAP value data page sizes. These describe the layout, even for an ID-only projection |
 | `localCalls`, `localBytes`, `localUniqueBytes` | Hadoop Parquet stream read calls that returned bytes, their total bytes and the union of byte ranges per file, including footers |
 | `localMapValuePagesTouched`, `localMapValuePageBytes` | Pages with any overlap and unique bytes overlapping the MAP value data pages. Available with a MAP page inventory and traced MAP reads |
@@ -139,6 +144,12 @@ A later traced run validated all 149 cases after adding Q54 and Q55. All
 142 shared cases matched the earlier fingerprints and stream totals.
 [Q54 and Q55](query-catalog.md#limits-and-watchlists) also passed two targeted
 repetitions alongside Q19 and Q46.
+
+The expanded suite passed 168 traced cases on the same fixture. All 152 cases
+from the preceding run retained their fingerprints and stream byte totals.
+The 20 standard cases for Q21 and Q56–Q61 also passed two targeted repetitions.
+See the [window, Boolean and set comparisons](local-analytics.md#window-functions).
+
 The following local stream counts repeated exactly. Bytes include metadata
 and all projected columns. The page columns refer only to MAP values.
 

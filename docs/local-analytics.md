@@ -3,7 +3,7 @@
 The [query catalog](query-catalog.md) explains what each query returns, why
 it is included, which queries to compare and what to inspect in the results.
 
-Run **55 queries in 97 cases** over one hour of synthetic OCSF events. The suite
+Run **61 queries in 116 cases** over one hour of synthetic OCSF events. The suite
 checks the data model, joins and SQL results on local Spark 4.1.4 and Iceberg
 1.12.0. It uses a fresh Hadoop catalog inside a local Docker volume mount.
 The existing [Minikube prototype](minikube.md) and its 15-query registry remain
@@ -46,13 +46,14 @@ python3 scripts/benchmarks/local-analytics.py --phase queries --output build/ana
 | Suite | Query IDs | Cases per repetition | Purpose |
 |---|---:|---:|---|
 | `smoke` | 10 | 17 | Check representative SQL, joins, layout compatibility and page metadata |
-| `core` | 25 | 44 | Routine comparison of scans, late materialization, analytical SQL, joins and complex data |
+| `core` | 25 | 45 | Routine comparison of scans, late materialization, analytical SQL, joins and complex data |
 | `page-index` | 5 | 5 | Q49–Q53 with optional Trino off/on verification |
 | `selective-decoding` | 8 | 42 | Vary selectivity, density within the same pages, locality, Top N width and predicate order |
 | `nested` | 10 | 52 | Compare four representations, including one leaf vs the full HTTP object and header names vs full headers |
 | `storage` | 3 | 19 | Metadata, point lookups, projection width, Bloom and dictionary controls |
-| `distributed` | 18 | 18 | Inspect join plans, exchanges, shuffle and spill using the local Spark runner |
-| `full` | 55 | 97 | All standard cases. Default when no selection is given |
+| `windows` | 6 | 14 | Q05, Q21, Q28, Q56, Q58 and Q59, including the comparison cases without windows |
+| `distributed` | 23 | 34 | Inspect joins, windows, set operations, exchanges, shuffle and spill using the local Spark runner |
+| `full` | 61 | 116 | All standard cases. Default when no selection is given |
 
 Q54 replaces Q46 in `core` so the routine selection stays at 25 IDs. Use
 `distributed` or `full` for Q46's complete ordering across partitions. Its
@@ -66,11 +67,11 @@ their extra variants. Use `--query-ids` separately to run original cases by ID.
 See the [exact selections](../scripts/benchmarks/analytics_suites.py).
 
 ```bash
-# Reuse the warehouse prepared above. These two suites give 30 IDs and 49 Spark cases.
+# Reuse the warehouse prepared above. These two suites give 30 IDs and 50 Spark cases.
 python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
   --suite core --suite page-index --trino-page-index --repetitions 2
 
-# All 55 IDs and 52 additional diagnostic cases, for 149 Spark cases per repetition.
+# All 61 IDs and 52 additional diagnostic cases, for 168 Spark cases per repetition.
 python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
   --suite full --suite selective-decoding --suite nested --suite storage --trace-reads
 ```
@@ -164,7 +165,7 @@ groups, so file ranges may overlap.
 ### 5. Exercise the query suite
 
 The launcher combines [Q01–Q15](../sql/select/queries.json) with
-[Q16–Q55](../sql/select/analytics-v1.json). The original queries run on MAP.
+[Q16–Q61](../sql/select/analytics-v1.json). The original queries run on MAP.
 Q06 and Q13 use two observed HTTP keys. The inherited template names
 `shredded` and `residual` have no physical significance here.
 
@@ -172,7 +173,7 @@ Q06 and Q13 use two observed HTTP keys. The inherited template names
 |---|---|
 | Q01–Q15 | Minute rollups, top N, exact distinct, process correlations, lag, attribute lookup and expansion, regex, selective reads and an absent ID |
 | Q16–Q18 | Count and numeric scan, four point-lookup predicates, projections of 2, 20, 200 and all columns |
-| Q19–Q22 | Ordered latest events, multiple distinct counts, rolling 100-row window and filename suffix filtering |
+| Q19–Q22 | Ordered latest events, multiple distinct counts, rolling 100-row and five-minute windows, and filename suffix filtering |
 | Q23–Q28 | Broadcast inventory, selective inventory, merge join, hot classification, unmatched machines and latest enrichment version |
 | Q29–Q34 | Approximate cardinality and percentile, grouping sets, three-way join, aligned buckets, semi-join and temporal join |
 | Q35–Q44 | All four layouts for leaf reads, predicates, array membership, higher-order functions, explosion, mixed fields, dictionary join and URL ranking |
@@ -180,6 +181,10 @@ Q06 and Q13 use two observed HTTP keys. The inherited template names
 | Q49–Q53 | Parquet page skipping for sorted filters, MAP reads, an unsorted control and disjoint machine IDs |
 | Q54 | Customer filter and unordered `LIMIT 100`, paired with Q19 |
 | Q55 | Literal HTTP domain lists of 10, 1,000 and 10,000 entries on MAP and NESTED |
+| Q56 | Reuse of a common table expression (CTE), branch-specific filtering, repeated subqueries and a partition-wide window |
+| Q57 | Equivalent Boolean predicates with overlapping and null inputs |
+| Q58–Q59 | Window ordering, ranking ties, repartitioning and cumulative sums under skew |
+| Q60–Q61 | Full outer reconciliation and distinct or duplicate-preserving intersection and difference |
 
 ## Early stopping and domain watchlists
 
@@ -209,6 +214,93 @@ interval covers the call to `spark.sql`, including Python-to-JVM overhead.
 It is part of wall time and can exclude deferred planning. Look for `IN` or
 `INSET` in the filter and inspect the scan separately for pushed predicates.
 
+## CTE reuse and materialization
+
+[Q56](query-catalog.md#q56-cte-reuse-and-materialization) finds machines
+whose network bytes exceed their customer's mean per network-active machine.
+Run all four forms on the same prepared snapshot with the following command.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
+  --query-ids Q56 --trace-reads --repetitions 2
+```
+
+| Case | What to compare |
+|---|---|
+| `base` | Read the machine totals CTE twice, once for the candidates and once to calculate each customer mean. Look for duplicate scans and aggregations. |
+| `filtered` | Restrict candidates to one customer. Exclude its busiest machine only from the mean. Inspect which predicates reach each scan. |
+| `subqueries` | Repeat the machine aggregation as two derived tables. Compare results and work with `base`. |
+| `window` | Compute the customer sum and count over all machine totals in a single partition-wide window. Check whether eliminating the join saves a scan. |
+
+The output includes each qualifying machine's bytes, the comparison group's
+total and its machine count. SQL compares by cross multiplication and the
+Python reference uses exact fractions. Ties are excluded. A customer with no
+eligible peers has no comparison group. The base, repeated subqueries and
+window must produce identical fingerprints. The filtered case has its own reference.
+
+Use the two branches of each join plan in `*.plan.txt` to locate the shared work. In
+`diagnostics.csv`, `totalScans` includes the `subqueryScans` inside runtime
+filters. Compare `aggregateNodes`, `reusedExchanges`, `reusedSubqueries` and
+`cacheScans` with the traced stream bytes, CPU, shuffle and spill. A broadcast
+reused by a pruning filter and a join can coexist with two evaluations of the
+machine aggregation. The runner leaves materialization to the optimizer and
+does not measure temporary CTE storage bytes directly.
+
+## Window functions
+
+Use the existing pinned warehouse for the six IDs in the window suite.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
+  --suite windows --trace-reads --repetitions 2
+```
+
+Q05 compares observed minutes with `lag`. Q28 selects the latest version per
+event with `row_number`. Q56 uses a customer window without `ORDER BY` and
+includes the three join cases for comparison. The other cases isolate the
+following decisions.
+
+- **Q21** compares 100 rows ordered by time and event ID with a five-minute
+  `RANGE` ordered by time alone. The time frame includes the lower boundary
+  and every event at the current timestamp. Compare peaks independently.
+- **Q58** uses `lag` and `lead` in the same order, then replaces `lead` with
+  reverse-order `lag`. The two outputs must agree. Changing the second
+  partition to destination IP tests redistribution. A separate ranking case
+  keeps severity ties so `rank` and `dense_rank` can diverge.
+- **Q59** computes a running sum of network bytes by port, then by IP and
+  port. Inspect `windowPartitions` and `largestWindowRows` alongside shuffle
+  bytes, spill and task memory. These are logical groups on the pinned input.
+  A task may handle multiple groups.
+
+Compare `windowNodes`, `sortNodes` and `shuffleExchanges` in `diagnostics.csv`
+with the keys on the saved operators. Use the same input and projection when
+attributing a difference to sort reuse.
+
+## Boolean predicates and set operations
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
+  --query-ids Q57,Q60,Q61 --trace-reads --repetitions 2
+```
+
+Q57 uses `OR`, a negated conjunction and disjoint `UNION ALL` branches.
+All three must return the same event IDs with the same multiplicities.
+The second branch uses `IS NOT TRUE` to preserve high-severity events with
+a missing port and exclude matches already emitted by the first branch.
+
+Q60 and Q61 split the hour at minute 30. A record exactly at the boundary
+belongs to the second half. For each customer and machine, let A and B be
+the number of events in the first and second halves. The reference checks
+the full outer join and the set operators against those two counts.
+
+| Operation | Expected output for a machine |
+|---|---|
+| `FULL OUTER JOIN` | One row if either count is positive, with SQL null for an absent side |
+| `INTERSECT` | One row if A and B are both positive |
+| `INTERSECT ALL` | The smaller of A and B copies |
+| `EXCEPT` | One row if A is positive and B is zero |
+| `EXCEPT ALL` | The positive excess of A over B, or zero copies |
+
 ## Parquet page indexes
 
 Run the five [page queries](../sql/select/analytics-v1.json) in Spark and compare
@@ -222,7 +314,7 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/pages \
 ```
 
 Add `--phase queries` to reuse this prepared warehouse. Omit `--query-ids`
-to run all 97 Spark cases before the five Trino comparisons. The standard
+to run all 116 Spark cases before the five Trino comparisons. The standard
 Spark run includes the five queries and file checks. The extra Trino step
 requires `--trino-page-index`.
 
@@ -269,7 +361,7 @@ requires a separate measurement.
 - Under each run, inspect `status.json`, `summary.json`, `query-validation.json`,
   rendered SQL, plans, calibrated parameters, per-case output and
   `executions.jsonl`. Check the status as well as the number of validated cases.
-  Two repetitions of the full suite produce 194 Spark query executions.
+  Two repetitions of the full suite produce 232 Spark query executions.
   `suite-selection.json` records the selection. `diagnostics.csv` gives one row
   per execution. `diagnostics.json` includes the scan schemas and task counters.
 - A bounded Python calculation reads the pinned MAP and join inputs and checks

@@ -1,6 +1,6 @@
 # Lake analytics query catalog
 
-**55 query IDs · 97 standard cases · 52 additional diagnostic cases**
+**61 query IDs · 116 standard cases · 52 additional diagnostic cases**
 
 Use this guide to choose a workload, understand its result and decide what
 evidence would support an optimization claim. Each entry explains the
@@ -20,11 +20,16 @@ Query IDs stay fixed when the filter, projection or storage layout changes.
 | [Ordering and set operations](#ordering-and-set-operations) | [Q45](#q45-network-byte-totals) · [Q46](#q46-global-event-ordering) · [Q47](#q47-deduplicate-overlapping-event-sets) · [Q48](#q48-http-latency-above-each-customers-average) |
 | [Parquet page indexes](#parquet-page-indexes) | [Q49](#q49-file-activity-for-one-busy-machine) · [Q50](#q50-narrow-time-interval-on-the-same-machine) · [Q51](#q51-full-map-for-the-time-interval) · [Q52](#q52-equal-selectivity-on-unsorted-ids) · [Q53](#q53-disjoint-machine-ids) |
 | [Limits and watchlists](#limits-and-watchlists) | [Q54](#q54-any-100-events-for-a-customer) · [Q55](#q55-large-domain-watchlists) |
+| [Common table expressions](#common-table-expressions) | [Q56](#q56-cte-reuse-and-materialization) |
+| [Predicates, windows and reconciliation](#predicates-windows-and-reconciliation) | [Q57](#q57-overlapping-predicates-and-nulls) · [Q58](#q58-sharing-window-sorts) · [Q59](#q59-running-traffic-totals-under-skew) · [Q60](#q60-full-outer-machine-reconciliation) · [Q61](#q61-intersection-and-difference) |
 
 ## Choose a comparison
 
 | Question | Run together | What to hold constant |
 |---|---|---|
+| Does naming a shared aggregate save work? | [Q56](#q56-cte-reuse-and-materialization) `base`, `subqueries` and `window` | Keep the result fixed. Use `filtered` separately to test predicate pushdown. |
+| Can several functions share a sort? | [Q58](#q58-sharing-window-sorts) `base` and `reverse` | Keep the same network events and the same two neighbors. Reverse both ordering keys to preserve ties. |
+| Which machines appeared in both halves of the hour? | [Q60](#q60-full-outer-machine-reconciliation) and [Q61](#q61-intersection-and-difference) | Match the intersection to rows with both counts present and the difference to first-half-only rows. |
 | Can grouped counts stay in one customer bucket? | [Q01](#q01-event-counts-by-minute) and [Q30](#q30-minute-rollups-with-grouping-sets) | Read the same three columns and check [Q30](#q30-minute-rollups-with-grouping-sets) level 0 against [Q01](#q01-event-counts-by-minute). Compare hash exchanges and shuffle bytes. |
 | What does adding a DNS branch cost? | [Q04](#q04-process-launches-with-network-activity) and [Q14](#q14-launch-dns-and-network-correlation) | Compare the shared identity keys and network counts. [Q14](#q14-launch-dns-and-network-correlation) also tightens the time window. |
 | How does exact distinct aggregation change the plan? | [Q01](#q01-event-counts-by-minute), [Q03](#q03-machines-contacting-each-destination) and [Q20](#q20-two-exact-distinct-counts) | Inspect the grouping and exchange keys. Input scope and group counts vary, so these are different workloads. |
@@ -73,8 +78,8 @@ values and plans when data volume, layout or engine changes.
 
 ### Running and comparing cases
 
-- **Suites.** Every ID belongs to `full`. Each entry lists the other [named suites](local-analytics.md#choose-a-suite) that select it. `core` contains 25 IDs and 44 standard cases. Adding `page-index` gives 30 IDs and 49 cases. Only the corresponding diagnostic suite activates its extra variants.
-- **SQL.** Expand a query to see its Spark template from [Q01–Q15](../sql/select/queries.json) or [Q16–Q55](../sql/select/analytics-v1.json). Braces mark substitutions. The launcher supplies pinned table references, fields, expressions and quoted literals. Use the rendered `Qxx-layout-case.sql` files for a particular run.
+- **Suites.** Every ID belongs to `full`. Each entry lists the other [named suites](local-analytics.md#choose-a-suite) that select it. `core` contains 25 IDs and 45 standard cases. Adding `page-index` gives 30 IDs and 50 cases. Only the corresponding diagnostic suite activates its extra variants.
+- **SQL.** Expand a query to see its Spark template from [Q01–Q15](../sql/select/queries.json) or [Q16–Q61](../sql/select/analytics-v1.json). Braces mark substitutions. The launcher supplies pinned table references, fields, expressions and quoted literals. Use the rendered `Qxx-layout-case.sql` files for a particular run.
 - **Input.** The [ten tables](../sql/schema/analytics-v1.sql) cover one hour of synthetic OCSF events. Event tables use customer buckets and sort by `eventtype, cid, sid, eventtime`. The local fixture has two buckets. The larger profiles use 50. The default customer owns the busiest machine. The common time window covers the first ten minutes, excluding the end.
 - **Correctness.** Start with `status.json` and `query-validation.json`. Compare fingerprints only when the projected values are identical. Ordered queries have an additional order check. Q29 uses explicit error tolerances. Q54 checks each returned row because different subsets can be valid. An aggregate can emit one output row even when zero input rows matched.
 - **Performance.** Use `diagnostics.csv` for per-execution metrics, `diagnostics.json` for read schemas and `*.plan.txt` for physical operators. Timings include consuming and hashing all results. Task input, local stream bytes and engine-specific counters have different scopes. Optional `--trace-reads` records byte ranges. Page contact cannot establish which individual values were decoded.
@@ -258,7 +263,7 @@ WHERE n.contacted >= l.launched;
 
 ### Q05 Change in activity between observed minutes
 
-`distributed` · 1 standard case
+`windows` · `distributed` · 1 standard case
 
 Count events per customer, machine and minute, then subtract the previous observed count with `lag`.
 
@@ -932,35 +937,54 @@ GROUP BY cid;
 
 ### Q21 Peak severity in a rolling window
 
-`core` · `distributed` · 1 standard case
+`core` · `windows` · `distributed` · 2 standard cases
 
-For each customer and machine, return the maximum count of events with severity from 4 through 6 in any trailing 100-event window.
+For each customer and machine, find the peak number of events with severity from 4 through 6. Compare the last 100 events with the last five minutes.
 
 **Purpose** — Test a bounded row window followed by a second aggregation.
 
-**Optimization under test** — Incremental evaluation of a sliding row window. A running sum can add the incoming severity flag and remove the flag that leaves the frame.
+**Optimization under test** — Incremental maintenance of a sliding sum. A row frame evicts one old event once full. In a time frame, one timestamp change can expire many events at once.
 
 **Efficient plan** — Keep each machine's rows together, sort once by time and event ID, evaluate the current and preceding 99 rows, then reduce to one peak per machine. Check for an extra sort or redistribution between stages.
 
-**Why this query** — [Q05](#q05-change-in-activity-between-observed-minutes) sorts pre-aggregated minutes and reads one predecessor. Q21 sorts the individual events and maintains a moving 100-event frame over them.
+**Why this query** — [Q05](#q05-change-in-activity-between-observed-minutes) works on pre-aggregated minutes. Q21 orders raw events. [Q59](#q59-running-traffic-totals-under-skew) accumulates values without evicting any.
 
 **What are we looking for?**
 
 - **Can the engine maintain the rolling sum as rows enter and leave the frame?** Inspect the window and compare CPU on long machine histories.
 - **How much sorting is needed?** Check exchanges, sorts and spill before the window, especially for the busiest machines.
-- **Does the frame use the current event and 99 predecessors?** Early windows are shorter, ties use event ID and the maximum cannot exceed 100. Only severities 4 through 6 count.
+- **Are the boundaries correct?** The row case uses up to 99 predecessors and breaks ties by ID. The time case includes events exactly five minutes earlier and all peers at the current timestamp. A burst can put more than 100 events in the time frame.
 
-**Local example** — The 10,000 events produced 84 machine peaks. The plan contained a sort and a window, with zero shuffle bytes recorded.
+**Local example** — Both cases returned 84 machine peaks. The peak changed for 60 machines. Each plan used one sort and one window with zero shuffle bytes. The time case omitted the event ID tie breaker, reducing the columns read.
+
+| Frame | Largest peak | Stream bytes |
+|---|---:|---:|
+| 100 rows | 49 | 483,472 |
+| Five minutes | 67 | 279,400 |
 
 <details>
-<summary>SQL template</summary>
+<summary>SQL templates</summary>
 
 ```sql
+-- base
 WITH w AS (
   SELECT cid, sid,
          sum(CASE WHEN severity_id BETWEEN 4 AND 6 THEN 1 ELSE 0 END) OVER (
            PARTITION BY cid, sid ORDER BY eventtime, eventid
            ROWS BETWEEN 99 PRECEDING AND CURRENT ROW
+         ) n
+  FROM {table}
+)
+SELECT cid, sid, max(n) peak
+FROM w
+GROUP BY cid, sid;
+
+-- range-5m
+WITH w AS (
+  SELECT cid, sid,
+         sum(CASE WHEN severity_id BETWEEN 4 AND 6 THEN 1 ELSE 0 END) OVER (
+           PARTITION BY cid, sid ORDER BY eventtime
+           RANGE BETWEEN INTERVAL 5 MINUTES PRECEDING AND CURRENT ROW
          ) n
   FROM {table}
 )
@@ -1208,7 +1232,7 @@ WHERE e.eventid IS NULL;
 
 ### Q28 Latest enrichment version
 
-`distributed` · 1 standard case
+`windows` · `distributed` · 1 standard case
 
 Rank versions for each enriched event by descending version number and retain the first row.
 
@@ -2296,6 +2320,380 @@ WHERE eventtype = 'http_activity'
 
 </details>
 
+## Common table expressions
+
+### Q56 CTE reuse and materialization
+
+`windows` · `distributed` · 4 standard cases
+
+Find machines that transferred more bytes than the mean for network-active machines in their customer. Return each machine's bytes, the group total and the number of machines used for the comparison.
+
+**Purpose** — Determine whether two consumers of the same per-machine totals cause the engine to read and aggregate network events twice.
+
+**Optimization under test** — The optimizer can compute the common table expression (CTE) once and share its result, or inline it into both branches. Inlining can help when each branch can push different predicates into the scan.
+
+**Efficient plan** — Look for a single per-machine aggregate feeding both branches. The `window` case can skip the join and evaluate the customer sum and count together over each complete partition. A physical sort by customer may still occur without a SQL `ORDER BY`.
+
+**Why this query** — [Q45](#q45-network-byte-totals) aggregates traffic once. [Q48](#q48-http-latency-above-each-customers-average) tests decorrelation. Q56 explicitly refers to one grouped result twice and includes the equivalent SQL without a CTE.
+
+**What are we looking for?**
+
+- **Which result did the engine share?** Locate both aggregations by `cid, sid` in the plan if present. A broadcast of customer totals can serve both runtime pruning and the join while the per-machine totals are still computed twice.
+- **Does the CTE save work?** Compare `base`, `subqueries` and `window` on identical fingerprints. Check scan nodes, stream bytes, CPU, shuffle and spill. Look for an extra sort or partition buffering in the window case.
+- **Can the branches filter independently?** In `filtered`, the customer restriction can reach both sides. The busiest machine must remain eligible as a candidate even though it is excluded from the mean. Check the returned group total and count, including strict exclusion of ties.
+
+**Local example** — The window, CTE and repeated subqueries returned the same 29 machines. The window used a single scan and a customer sort. The two join plans each scanned twice and shared a broadcast of customer totals between pruning and the join. The filtered case compared one customer's machines against the mean of six peers.
+
+| Spark measure | Base CTE | Filtered CTE | Repeated subqueries | Window |
+|---|---:|---:|---:|---:|
+| Output machines | 29 | 2 | 29 | 29 |
+| Scan nodes including subqueries | 2 | 2 | 2 | 1 |
+| Of which inside subqueries | 1 | 0 | 1 | 0 |
+| Aggregate nodes including partial stages | 6 | 6 | 6 | 2 |
+| Reused exchanges | 1 | 0 | 1 | 0 |
+| Stream bytes | 249,818 | 129,036 | 249,818 | 124,909 |
+| Unique stream bytes | 124,579 | 63,604 | 124,579 | 124,579 |
+
+<details>
+<summary>SQL templates</summary>
+
+```sql
+-- base
+WITH traffic AS (
+  SELECT cid, sid, sum(traffic__bytes) machine_bytes
+  FROM {table}
+  WHERE eventtype = 'network_activity'
+  GROUP BY cid, sid
+)
+SELECT m.cid, m.sid, m.machine_bytes, a.total_bytes, a.machines
+FROM traffic m
+JOIN (
+  SELECT cid, sum(machine_bytes) total_bytes, count(*) machines
+  FROM traffic
+  GROUP BY cid
+) a ON m.cid = a.cid
+WHERE m.machine_bytes * a.machines > a.total_bytes;
+
+-- filtered
+WITH traffic AS (
+  SELECT cid, sid, sum(traffic__bytes) machine_bytes
+  FROM {table}
+  WHERE eventtype = 'network_activity'
+  GROUP BY cid, sid
+)
+SELECT m.cid, m.sid, m.machine_bytes, a.total_bytes, a.machines
+FROM traffic m
+JOIN (
+  SELECT cid, sum(machine_bytes) total_bytes, count(*) machines
+  FROM traffic
+  WHERE sid <> {machine}
+  GROUP BY cid
+) a ON m.cid = a.cid
+WHERE m.cid = {customer}
+  AND m.machine_bytes * a.machines > a.total_bytes;
+
+-- subqueries
+SELECT m.cid, m.sid, m.machine_bytes, a.total_bytes, a.machines
+FROM (
+  SELECT cid, sid, sum(traffic__bytes) machine_bytes
+  FROM {table}
+  WHERE eventtype = 'network_activity'
+  GROUP BY cid, sid
+) m
+JOIN (
+  SELECT cid, sum(machine_bytes) total_bytes, count(*) machines
+  FROM (
+    SELECT cid, sid, sum(traffic__bytes) machine_bytes
+    FROM {table}
+    WHERE eventtype = 'network_activity'
+    GROUP BY cid, sid
+  ) t
+  GROUP BY cid
+) a ON m.cid = a.cid
+WHERE m.machine_bytes * a.machines > a.total_bytes;
+
+-- window
+WITH traffic AS (
+  SELECT cid, sid, sum(traffic__bytes) machine_bytes
+  FROM {table}
+  WHERE eventtype = 'network_activity'
+  GROUP BY cid, sid
+)
+SELECT cid, sid, machine_bytes, total_bytes, machines
+FROM (
+  SELECT cid, sid, machine_bytes,
+         sum(machine_bytes) OVER (PARTITION BY cid) total_bytes,
+         count(*) OVER (PARTITION BY cid) machines
+  FROM traffic
+) w
+WHERE machine_bytes * machines > total_bytes;
+```
+
+</details>
+
+## Predicates, windows and reconciliation
+
+### Q57 Overlapping predicates and nulls
+
+`full` only · 3 standard cases
+
+Return the ID of every event on destination port 443 or with severity from 4 through 6. An event satisfying both conditions belongs in the result once.
+
+**Purpose** — Compare a disjunction, a negated conjunction and two disjoint branches that must return identical rows.
+
+**Optimization under test** — Boolean simplification and predicate pushdown across different columns. Splitting the filter can expose simpler predicates to the reader at the cost of another scan.
+
+**Efficient plan** — Look for a single scan with equivalent filters for the first two forms. In the split form, each branch can filter independently and a plain union can concatenate results without a global distinct.
+
+**Why this query** — [Q12](#q12-launches-without-a-network-contact) uses `NOT EXISTS` to test an anti join. Q57 tests three-valued logic inside each row. [Q47](#q47-deduplicate-overlapping-event-sets) removes overlap after a union.
+
+**What are we looking for?**
+
+- **Can the optimizer simplify the negation?** Compare the residual expressions and the filters that reached each scan. Rejecting rows by port alone could lose qualifying events.
+- **Does the split form preserve nulls and multiplicity?** The second branch uses `IS NOT TRUE` so a missing port remains eligible. A port 443 event already emitted by the first branch must stay out of the second.
+- **Do simpler filters save enough input to justify two scans?** Compare total and unique bytes, CPU and matching event fingerprints for all three cases.
+
+**Local example** — All forms returned the same 5,221 events. Both predicates matched 899 events, and 2,024 qualifying events had a missing port. Spark simplified the negation to the same residual disjunction as the base case.
+
+| Predicate form | Scans | Stream bytes |
+|---|---:|---:|
+| OR | 1 | 430,531 |
+| Negated conjunction | 1 | 430,531 |
+| Disjoint UNION ALL | 2 | 852,575 |
+
+<details>
+<summary>SQL templates</summary>
+
+```sql
+-- base
+SELECT eventid FROM {table}
+WHERE dst_endpoint__port = 443 OR severity_id BETWEEN 4 AND 6;
+
+-- negated
+SELECT eventid FROM {table}
+WHERE NOT (dst_endpoint__port <> 443 AND severity_id NOT BETWEEN 4 AND 6);
+
+-- disjoint
+SELECT eventid FROM {table} WHERE dst_endpoint__port = 443
+UNION ALL
+SELECT eventid FROM {table}
+WHERE severity_id BETWEEN 4 AND 6 AND (dst_endpoint__port = 443) IS NOT TRUE;
+```
+
+</details>
+
+### Q58 Sharing window sorts
+
+`windows` · `distributed` · 4 standard cases
+
+Find each network event's previous and next contacts. Vary the ordering and partition keys, then compare two ways to rank equal severity values.
+
+**Purpose** — Separate the cost of adding a window expression from the cost of sorting again or redistributing rows.
+
+**Optimization under test** — Functions with compatible partition and order keys can share one physical sort and window operator. Reversing the order or changing the partition key can break that sharing.
+
+**Efficient plan** — Look for one sort feeding both offsets in the base case. Reversing both keys makes a backward lookup equivalent to the forward lookup. Inspect the destination variant for an exchange by IP. Both ranking functions can share the same severity ordering.
+
+**Why this query** — [Q05](#q05-change-in-activity-between-observed-minutes) uses one offset. [Q28](#q28-latest-enrichment-version) selects a single winner. Q58 retains every event and makes sharing and tie semantics visible.
+
+**What are we looking for?**
+
+- **Do the base and reverse cases agree?** Compare fingerprints, including null neighbors at the edges. Reversing time alone would break ties incorrectly.
+- **When does the second window force redistribution?** Compare sort and exchange keys. The destination variant finds the next contact to the same IP across machines, so it has its own reference.
+- **Do ties receive the correct ranks?** For severities 6, 6, 4, expect ranks 1, 1, 3 and dense ranks 1, 1, 2. Adding an event ID to the ranking order would erase ties.
+
+**Local example** — All four cases returned 1,800 rows. The base and reverse cases returned identical neighbors. Spark sorted twice for the reverse case. In the ranking case the two ranks differed on 1,437 rows.
+
+| Case | Window operators | Sorts | Shuffle exchanges | Shuffle bytes written |
+|---|---:|---:|---:|---:|
+| Shared order | 1 | 1 | 0 | 0 |
+| Reverse order | 2 | 2 | 0 | 0 |
+| Next by destination | 2 | 2 | 1 | 63,332 |
+| Rank and dense rank | 1 | 1 | 0 | 0 |
+
+<details>
+<summary>SQL templates</summary>
+
+```sql
+-- base
+SELECT eventid,
+       lag(eventid) OVER (PARTITION BY cid, sid ORDER BY eventtime, eventid) prev_id,
+       lead(eventid) OVER (PARTITION BY cid, sid ORDER BY eventtime, eventid) next_id
+FROM {table} WHERE eventtype = 'network_activity';
+
+-- reverse
+SELECT eventid,
+       lag(eventid) OVER (PARTITION BY cid, sid ORDER BY eventtime, eventid) prev_id,
+       lag(eventid) OVER (PARTITION BY cid, sid ORDER BY eventtime DESC, eventid DESC) next_id
+FROM {table} WHERE eventtype = 'network_activity';
+
+-- destination
+SELECT eventid,
+       lag(eventid) OVER (PARTITION BY cid, sid ORDER BY eventtime, eventid) prev_id,
+       lead(eventid) OVER (PARTITION BY dst_endpoint__ip ORDER BY eventtime, eventid) next_id
+FROM {table} WHERE eventtype = 'network_activity';
+
+-- ranks
+SELECT eventid,
+       rank() OVER (PARTITION BY cid, sid ORDER BY severity_id DESC) severity_rank,
+       dense_rank() OVER (PARTITION BY cid, sid ORDER BY severity_id DESC) dense_severity_rank
+FROM {table} WHERE eventtype = 'network_activity';
+```
+
+</details>
+
+### Q59 Running traffic totals under skew
+
+`windows` · `distributed` · 2 standard cases
+
+For every network event, return the cumulative bytes on its destination port. Repeat with a separate running sum for each destination IP and port.
+
+**Purpose** — Measure how an ordered, highly concentrated group affects sorting, spill and the slowest tasks.
+
+**Optimization under test** — A running sum can update one accumulator as ordered events arrive. A popular port can still concentrate the preceding shuffle and sort on one worker.
+
+**Efficient plan** — Distribute by the window key, sort each group by time and event ID, then evaluate an unbounded prefix through the current event. Inspect spill and task memory separately from the accumulator.
+
+**Why this query** — [Q21](#q21-peak-severity-in-a-rolling-window) evicts old events. Q59 retains the entire prefix. [Q26](#q26-skewed-classification-join) concentrates a join on a hot key without requiring time order.
+
+**What are we looking for?**
+
+- **How concentrated are the logical groups?** Compare `largestWindowRows` and `windowPartitions` with task-level evidence. A task may own several groups.
+- **What work changes when IP is added?** The second case reads another key and creates more groups. Check CPU, shuffle and spill before attributing elapsed time to skew.
+- **Does each cumulative sum restart at the right boundary?** Check every event against a sorted running total. The final row of each group must equal its full byte sum.
+
+**Local example** — Port 443 accounted for 1,256 of 1,800 events. Adding IP reduced the largest group to 114 events and increased shuffle bytes. Neither case spilled on this fixture.
+
+| Partition keys | Logical groups | Largest group | Shuffle bytes written |
+|---|---:|---:|---:|
+| Port | 4 | 1,256 | 57,774 |
+| IP and port | 635 | 114 | 67,209 |
+
+<details>
+<summary>SQL templates</summary>
+
+```sql
+-- base
+SELECT eventid, sum(traffic__bytes) OVER (
+  PARTITION BY dst_endpoint__port ORDER BY eventtime, eventid
+  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+) running_bytes
+FROM {table} WHERE eventtype = 'network_activity';
+
+-- endpoint
+SELECT eventid, sum(traffic__bytes) OVER (
+  PARTITION BY dst_endpoint__ip, dst_endpoint__port ORDER BY eventtime, eventid
+  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+) running_bytes
+FROM {table} WHERE eventtype = 'network_activity';
+```
+
+</details>
+
+### Q60 Full outer machine reconciliation
+
+`distributed` · 1 standard case
+
+Compare event counts per customer and machine before and after the midpoint of the hour. Keep machines present on either side, leaving missing counts null.
+
+**Purpose** — Test a full outer join with real matches and unmatched rows on both sides.
+
+**Optimization under test** — Pre-aggregation reduces repeated event keys to a single row per machine per half. Existing customer grouping may reduce redistribution if the engine can preserve unmatched rows correctly.
+
+**Efficient plan** — Apply the time filters separately, aggregate each side before joining and use both identity keys. Inspect the exchanges and local sorts on either side of the full outer join.
+
+**Why this query** — [Q27](#q27-machines-with-no-early-events) preserves one inventory side. Q60 must retain first-only and second-only machines as well as matches. [Q61](#q61-intersection-and-difference) checks the same keys with different multiplicity rules.
+
+**What are we looking for?**
+
+- **Did both inputs shrink before joining?** Check for aggregation below the join. Joining raw events could multiply counts for a machine active in both halves.
+- **Can the engine exploit the customer layout?** Check whether the join requires two new exchanges and whether sorting or spill dominates. A matching bucket count alone cannot guarantee locality.
+- **Do missing counts and keys survive?** Verify the coalesced key, both counts and the midpoint boundary. An event exactly at minute 30 belongs to the second half.
+
+**Local example** — Spark used a full outer sort-merge join with two sorts and two shuffle exchanges. It returned 84 machines. The two sides together accounted for all 10,000 events.
+
+| Population | Machines |
+|---|---:|
+| Both halves | 53 |
+| First half only | 17 |
+| Second half only | 14 |
+
+<details>
+<summary>SQL template</summary>
+
+```sql
+SELECT coalesce(a.cid,b.cid) cid, coalesce(a.sid,b.sid) sid,
+       a.n first_events, b.n second_events
+FROM (
+  SELECT cid, sid, count(*) n FROM {table}
+  WHERE eventtime < TIMESTAMP {start} + INTERVAL 30 MINUTES
+  GROUP BY cid, sid
+) a
+FULL OUTER JOIN (
+  SELECT cid, sid, count(*) n FROM {table}
+  WHERE eventtime >= TIMESTAMP {start} + INTERVAL 30 MINUTES
+  GROUP BY cid, sid
+) b ON a.cid = b.cid AND a.sid = b.sid;
+```
+
+</details>
+
+### Q61 Intersection and difference
+
+`distributed` · 4 standard cases
+
+Project the customer and machine key once per event in each half of the hour. Find common keys and first-half differences with and without duplicates.
+
+**Purpose** — Check how the engine implements set operations when some keys occur many times on both sides.
+
+**Optimization under test** — Distinct intersection and difference can use semi and anti joins with deduplication. The `ALL` forms must account for the frequency of each key on both sides.
+
+**Efficient plan** — Look for keyed membership checks and early deduplication in the distinct forms. For `ALL`, inspect whether the engine combines counts locally, merges by key and emits only the required number of copies.
+
+**Why this query** — [Q47](#q47-deduplicate-overlapping-event-sets) returns a union. [Q60](#q60-full-outer-machine-reconciliation) returns one row with both counts. Q61 tests membership, direction of subtraction and duplicate preservation.
+
+**What are we looking for?**
+
+- **Do the distinct cases agree with Q60?** Intersection selects machines in both halves. Difference selects those present only in the first half.
+- **Do the ALL cases preserve the right number of copies?** With five events before the midpoint and three after, expect three intersection rows and two difference rows. Check every key's multiplicity.
+- **Where does the extra work occur?** Compare join types, grouping exchanges, output rows and shuffle bytes. The sink must consume many more rows for the duplicate-preserving cases.
+
+**Local example** — Spark used a left semi join for distinct intersection and a left anti join for distinct difference. Both `ALL` plans combined the branches with a union, aggregated counts and generated repeated rows.
+
+| Operation | Output rows | Shuffle bytes written |
+|---|---:|---:|
+| INTERSECT | 53 | 0 |
+| INTERSECT ALL | 3,599 | 7,611 |
+| EXCEPT | 17 | 0 |
+| EXCEPT ALL | 1,247 | 7,687 |
+
+<details>
+<summary>SQL templates</summary>
+
+```sql
+-- base
+SELECT cid, sid FROM {table} WHERE eventtime < TIMESTAMP {start} + INTERVAL 30 MINUTES
+INTERSECT
+SELECT cid, sid FROM {table} WHERE eventtime >= TIMESTAMP {start} + INTERVAL 30 MINUTES;
+
+-- intersect-all
+SELECT cid, sid FROM {table} WHERE eventtime < TIMESTAMP {start} + INTERVAL 30 MINUTES
+INTERSECT ALL
+SELECT cid, sid FROM {table} WHERE eventtime >= TIMESTAMP {start} + INTERVAL 30 MINUTES;
+
+-- except
+SELECT cid, sid FROM {table} WHERE eventtime < TIMESTAMP {start} + INTERVAL 30 MINUTES
+EXCEPT
+SELECT cid, sid FROM {table} WHERE eventtime >= TIMESTAMP {start} + INTERVAL 30 MINUTES;
+
+-- except-all
+SELECT cid, sid FROM {table} WHERE eventtime < TIMESTAMP {start} + INTERVAL 30 MINUTES
+EXCEPT ALL
+SELECT cid, sid FROM {table} WHERE eventtime >= TIMESTAMP {start} + INTERVAL 30 MINUTES;
+```
+
+</details>
+
 ## Reading the SQL templates
 
 | Placeholder | How the local runner fills it |
@@ -2306,6 +2704,7 @@ WHERE eventtype = 'http_activity'
 | `{late_predicate}`, `{zero_match_predicate}` | An observed activity/severity pair or an absent ID verified on the pinned data. |
 | `{domain}`, `{agent}`, `{url}`, `{categories}`, `{headers}` | A layout-specific column, path or JSON extraction for the same HTTP value. |
 | `{domain_list}` | The quoted domain literals for one Q55 size. Each layout uses the same lists. See [watchlist calibration](local-analytics.md#early-stopping-and-domain-watchlists). |
+| `{machine}` | The busiest machine by event count across all classes. [Q56](local-analytics.md#cte-reuse-and-materialization) excludes it from the filtered mean only. |
 | `{page_cid}`, `{page_sid}`, `{page_sids}`, `{page_start}`, `{page_end}`, `{page_low}`, `{page_high}` | Customer, machine, machine list, time bounds and the equally selective ID interval from `page-index-selection.json`. |
 
 For the remaining expressions and literals, check `parameters.json`, the
@@ -2315,7 +2714,7 @@ placeholders. All four representations of Q35–Q44 share a template.
 
 ## Controlled comparisons
 
-These 52 cases supplement the 97 standard cases. They are generated from
+These 52 cases supplement the 116 standard cases. They are generated from
 [reader variants](../scripts/benchmarks/analytics_diagnostics.py) and
 [storage controls](../scripts/benchmarks/analytics_storage.py). All cases
 use a checked reference. Each repetition executes the selected cases again.
@@ -2361,7 +2760,7 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/catalog \
   --phase queries --suite full --suite selective-decoding --suite nested --suite storage
 ```
 
-The second command runs all 149 Spark cases once. Add `--trace-reads` for a
+The second command runs all 168 Spark cases once. Add `--trace-reads` for a
 separate diagnostic run. A single ID such as `--query-ids Q35` selects its
 standard cases only. Each invocation writes a fresh `run-*/` directory.
 See [local setup](local-analytics.md#run-locally) and the

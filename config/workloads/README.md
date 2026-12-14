@@ -10,7 +10,7 @@ or cluster credentials. Those belong in `config/resources/` and deployment/local
 - `ocsf-10g-select.properties`: 10 GiB template-based MAP input for the local MAP/VARIANT SELECT prototype.
 - `ocsf-analytics-v1.properties` targets 200 GiB in one hour with 14 event classes and 50 customer buckets.
 - `ocsf-analytics-1t.properties` uses the same fleet, buckets and sort order at 1 TiB in a separate table.
-- `ocsf-analytics-smoke.properties` fixes 640 sessions for the [local Q01–Q55 suite](../../docs/local-analytics.md).
+- `ocsf-analytics-smoke.properties` fixes 640 sessions for the [local Q01–Q61 suite](../../docs/local-analytics.md).
 - `ocsf-200g-sort.properties`: retained 200 GiB experiment contract.
 - `ocsf-1t-sort.properties`: 1 TiB full comparison.
 - `ocsf-emr-200g-sort.properties`: original EMR generation layout.

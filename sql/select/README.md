@@ -1,14 +1,17 @@
 # SELECT workloads
 
-See the [Q01–Q55 catalog](../../docs/query-catalog.md) for SQL templates,
+See the [Q01–Q61 catalog](../../docs/query-catalog.md) for SQL templates,
 the purpose of each query, diagnostic variants and result checks.
 
 [View all ten analytics CREATE TABLE statements](../schema/analytics-v1.sql).
 
 The [local analytics suite](../../docs/local-analytics.md) combines the original
-15 workloads below with [analytics-v1.json](analytics-v1.json) for Q16–Q55.
+15 workloads below with [analytics-v1.json](analytics-v1.json) for Q16–Q61.
 The new registry adds scans, point lookups, windows, independent joins, complex
 types, a full sort, set operations, a correlated subquery,
+[CTE reuse](../../docs/local-analytics.md#cte-reuse-and-materialization),
+[window functions](../../docs/local-analytics.md#window-functions),
+[Boolean predicates and set operations](../../docs/local-analytics.md#boolean-predicates-and-set-operations),
 [unordered limits and large domain lists](../../docs/local-analytics.md#early-stopping-and-domain-watchlists) and
 [Parquet page index comparisons](../../docs/local-analytics.md#parquet-page-indexes).
 The Minikube and GKE adapters still use the original registry.

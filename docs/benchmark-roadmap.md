@@ -5,7 +5,7 @@ from the review of the working tree. [Q01–Q15](../sql/select/README.md) were
 executable at the time.
 
 **Implementation update.** The [local analytics suite](local-analytics.md) now
-covers Q01–Q55, including [40 additional queries](../sql/select/analytics-v1.json).
+covers Q01–Q61, including [46 additional queries](../sql/select/analytics-v1.json).
 The five initial phases cover a dense one-hour profile, the frozen scalar schema,
 four representations, independent join tables and local query validation.
 The multi-day profile below remains a separate future experiment. Retain the
@@ -189,8 +189,15 @@ operations and a correlated scalar subquery. Q49–Q53 check
 [Parquet page skipping](local-analytics.md#parquet-page-indexes) in local Trino
 with a matched unsorted control and a wide MAP read. [Q54 and Q55](local-analytics.md#early-stopping-and-domain-watchlists)
 cover early stopping without ordering and large literal domain lists at fixed
-selectivity. Decimal and floating-point
-expressions and distributed behavior at scale remain open.
+selectivity. [Q56](local-analytics.md#cte-reuse-and-materialization) compares
+two references to a shared aggregate with separate inline subqueries and
+a partition-wide window. The [window suite](local-analytics.md#window-functions)
+also covers row and time frames, sort sharing, rank ties and skew.
+[Q57, Q60 and Q61](local-analytics.md#boolean-predicates-and-set-operations)
+exercise null-aware Boolean rewrites, full outer joins and the distinct and
+duplicate-preserving forms of intersection and difference.
+Decimal and floating-point expressions and distributed behavior at scale
+remain open.
 
 ## What needs a new fixture or adapter
 
