@@ -34,6 +34,12 @@ Record Spark/Iceberg versions, actual native coverage, concurrency, memory,
 compression and FileIO differences when comparing engines. A successful Spark job
 or an enabled native flag is not proof of acceleration.
 
+For future hardware comparisons, match node count, vCPUs per node and executor
+CPU limits unless the user explicitly requests a different allocation. Do not
+increase node CPU counts to obtain higher network bandwidth; record the network
+difference instead. Record physical-core counts and SMT separately, since equal
+vCPU counts across x86 and Arm do not imply equal physical-core counts.
+
 ## Runtime boundaries
 
 `jobs-spark40` targets Spark 4 / Scala 2.13. The `jobs-spark35` assembly compiles the

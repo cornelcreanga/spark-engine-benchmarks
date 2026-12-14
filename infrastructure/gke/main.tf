@@ -18,6 +18,31 @@ variable "node_count" {
     error_message = "Use one to five fixed workers."
   }
 }
+variable "machine_type" {
+  type    = string
+  default = "c4-highmem-16-lssd"
+  validation {
+    condition     = contains(["c4-highmem-16-lssd", "c4n-highmem-16-lssd", "c4n-highmem-24-lssd", "c4a-standard-32-lssd", "c4a-highmem-16-lssd"], var.machine_type)
+    error_message = "Select a supported benchmark C4/C4N/C4A Local SSD shape."
+  }
+}
+variable "kubernetes_version" {
+  type    = string
+  default = null
+}
+variable "release_channel" {
+  type    = string
+  default = "REGULAR"
+}
+variable "network_tier" {
+  type    = string
+  default = "TIER_UNSPECIFIED"
+  validation {
+    condition     = contains(["TIER_UNSPECIFIED", "TIER_1"], var.network_tier)
+    error_message = "Select TIER_UNSPECIFIED or TIER_1."
+  }
+}
+locals { local_ssds = var.machine_type == "c4a-standard-32-lssd" ? 6 : (contains(["c4n-highmem-24-lssd", "c4a-highmem-16-lssd"], var.machine_type) ? 4 : 2) }
 variable "allow_cluster_deletion" {
   type        = bool
   default     = false
@@ -140,7 +165,8 @@ resource "google_container_cluster" "benchmark" {
   network                  = google_compute_network.benchmark.id
   subnetwork               = google_compute_subnetwork.benchmark.id
   networking_mode          = "VPC_NATIVE"
-  release_channel { channel = "REGULAR" }
+  min_master_version       = var.kubernetes_version
+  release_channel { channel = var.release_channel }
   ip_allocation_policy {
     cluster_secondary_range_name  = "pods"
     services_secondary_range_name = "services"
@@ -176,6 +202,10 @@ resource "google_container_node_pool" "benchmark" {
   node_locations = [var.zone]
   cluster        = google_container_cluster.benchmark.name
   node_count     = var.node_count
+  version        = var.kubernetes_version
+  network_config {
+    network_performance_config { total_egress_bandwidth_tier = var.network_tier }
+  }
   management {
     auto_repair  = true
     auto_upgrade = true
@@ -185,14 +215,14 @@ resource "google_container_node_pool" "benchmark" {
     max_unavailable = 0
   }
   node_config {
-    machine_type    = "c4-highmem-16-lssd"
+    machine_type    = var.machine_type
     disk_type       = "hyperdisk-balanced"
     disk_size_gb    = 100
     image_type      = "COS_CONTAINERD"
     service_account = google_service_account.nodes.email
     oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
     workload_metadata_config { mode = "GKE_METADATA" }
-    ephemeral_storage_local_ssd_config { local_ssd_count = 2 }
+    ephemeral_storage_local_ssd_config { local_ssd_count = local.local_ssds }
     gvnic { enabled = true }
     shielded_instance_config {
       enable_secure_boot          = true
@@ -214,6 +244,7 @@ output "connection" {
     workload_service_account = google_service_account.workload.email
     catalog_disk             = google_compute_disk.catalog.name
     nodes                    = var.node_count
-    machine_type             = "c4-highmem-16-lssd"
+    machine_type             = var.machine_type
+    network_tier             = var.network_tier
   }
 }

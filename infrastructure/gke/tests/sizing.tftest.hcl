@@ -26,3 +26,42 @@ run "single_node_smoke" {
     error_message = "Smoke must fit one worker."
   }
 }
+
+run "two_c4n_workers" {
+  command = plan
+  variables {
+    node_count         = 2
+    machine_type       = "c4n-highmem-16-lssd"
+    kubernetes_version = "1.37.3-gke.1094000"
+    release_channel    = "RAPID"
+  }
+  assert {
+    condition     = google_container_node_pool.benchmark.node_count == 2 && google_container_node_pool.benchmark.node_config[0].machine_type == "c4n-highmem-16-lssd" && google_container_node_pool.benchmark.node_config[0].ephemeral_storage_local_ssd_config[0].local_ssd_count == 2
+    error_message = "C4N comparison needs two 16-vCPU workers with two local SSDs each."
+  }
+}
+
+run "two_c4a_tier1_workers" {
+  command = plan
+  variables {
+    node_count   = 2
+    machine_type = "c4a-standard-32-lssd"
+    network_tier = "TIER_1"
+  }
+  assert {
+    condition     = google_container_node_pool.benchmark.node_config[0].ephemeral_storage_local_ssd_config[0].local_ssd_count == 6 && google_container_node_pool.benchmark.network_config[0].network_performance_config[0].total_egress_bandwidth_tier == "TIER_1"
+    error_message = "C4A comparison requires six local SSDs and Tier_1 networking."
+  }
+}
+
+run "two_matched_c4a16_workers" {
+  command = plan
+  variables {
+    node_count   = 2
+    machine_type = "c4a-highmem-16-lssd"
+  }
+  assert {
+    condition     = google_container_node_pool.benchmark.node_count == 2 && google_container_node_pool.benchmark.node_config[0].machine_type == "c4a-highmem-16-lssd" && google_container_node_pool.benchmark.node_config[0].ephemeral_storage_local_ssd_config[0].local_ssd_count == 4 && google_container_node_pool.benchmark.network_config[0].network_performance_config[0].total_egress_bandwidth_tier == "TIER_UNSPECIFIED"
+    error_message = "Matched ARM run requires two 16-vCPU highmem nodes, four SSDs and default networking."
+  }
+}

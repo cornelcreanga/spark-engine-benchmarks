@@ -34,6 +34,12 @@ class UtilizationTest(unittest.TestCase):
         self.assertEqual(rows[1]["memoryPercentOfLimit"], 50)
         self.assertEqual(len(m.rows_from_sample(self.sample(), "other-job", 60)), 1)
 
+    def test_trino_role_is_reported_without_spark_labels(self):
+        sample = self.sample()
+        sample['pods']['items'][1]['metadata']['labels'] = {'benchmark-engine':'trino','benchmark-role':'worker'}
+        rows = m.rows_from_sample(sample, '', 60)
+        self.assertEqual(rows[1]['role'], 'worker')
+
     def test_stale_and_duplicate_timestamps_not_averaged_as_new_samples(self):
         rows = m.rows_from_sample(self.sample(), "child-job", 60)
         summary = m.summarize(rows + rows, 0)

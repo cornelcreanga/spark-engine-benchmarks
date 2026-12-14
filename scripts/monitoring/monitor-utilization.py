@@ -73,7 +73,8 @@ def rows_from_sample(sample, application, max_age):
                     resources = containers.get(container["name"], {})
                     limits, requests = resources.get("limits", {}), resources.get("requests", {})
                     cpu, memory = quantity(container["usage"]["cpu"]), quantity(container["usage"]["memory"])
-                    rows.append({**base, "node": pod["spec"].get("nodeName"), "namespace": metric["metadata"]["namespace"], "pod": name, "role": pod["metadata"].get("labels", {}).get("spark-role", "other"), "container": container["name"], "cpuCores": cpu, "cpuPercentOfRequest": percent(cpu, quantity(requests.get("cpu", "0"))), "cpuPercentOfLimit": percent(cpu, quantity(limits.get("cpu", "0"))), "memoryWorkingSetBytes": memory, "memoryPercentOfLimit": percent(memory, quantity(limits.get("memory", "0")))})
+                    labels = pod["metadata"].get("labels", {})
+                    rows.append({**base, "node": pod["spec"].get("nodeName"), "namespace": metric["metadata"]["namespace"], "pod": name, "role": labels.get("spark-role", labels.get("benchmark-role", "other")), "container": container["name"], "cpuCores": cpu, "cpuPercentOfRequest": percent(cpu, quantity(requests.get("cpu", "0"))), "cpuPercentOfLimit": percent(cpu, quantity(limits.get("cpu", "0"))), "memoryWorkingSetBytes": memory, "memoryPercentOfLimit": percent(memory, quantity(limits.get("memory", "0")))})
     return rows
 
 
