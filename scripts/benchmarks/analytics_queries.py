@@ -1,4 +1,4 @@
-"""SQL rendering and validation for the local analytics suite."""
+"""SQL rendering and validation for local and distributed analytics."""
 import hashlib
 import json
 import re
@@ -6,7 +6,7 @@ import time
 from collections import Counter
 from itertools import count, islice
 
-from analytics_pages import PAGE_IDS, inspect_pages, page_parameters, select_pages
+from analytics_pages import PAGE_IDS, distributed_pages, inspect_pages, page_parameters, select_pages
 from analytics_suites import SUITES, selection
 from analytics_diagnostics import (nested_cases, page_geometry, physical_evidence, selective_cases,
                                    trace_summary, coverage, write_csv)
@@ -44,6 +44,8 @@ def join_evidence(plan):
 
 
 class Queries:
+    distributed = False
+
     def selected(self):
         queries = suite(self.assets)
         self.choice = selection(getattr(self.args, 'suite', None), self.args.query_ids)
@@ -60,11 +62,13 @@ class Queries:
         self.save('zero-match-selection.json', self.zero_match)
         source = self.views['map']
         rows = self.sql(f"""SELECT element_at(attributes,'http_request.url.domain') domain,
-                        element_at(attributes,'http_request.user_agent') agent
-                        FROM {source} WHERE eventtype='http_activity'""").collect()
+                        element_at(attributes,'http_request.user_agent') agent,count(*) n
+                        FROM {source} WHERE eventtype='http_activity' GROUP BY domain,agent""").collect()
         keys = {}
         for role, name in [('shredded','domain'), ('residual','agent')]:
-            counts = Counter(row[name] for row in rows)
+            counts = Counter()
+            for row in rows:
+                counts[row[name]] += row.n
             chosen = min(counts, key=lambda val: (-counts[val],val))
             keys[role] = dict(key=HTTP[name][0], sqlType='string', value=chosen,
                               scope="eventtype='http_activity'", expectedMatches=counts[chosen])
@@ -94,17 +98,24 @@ class Queries:
                     params[f'domains_{size}'] = ','.join(map(lit, names))
                 self.save('domain-list-selection.json', dict(
                     sizes=list(lists), matchingDomains=sorted(self.watchlist),
-                    httpRows=len(rows), matchingRows=sum(r.domain in self.watchlist for r in rows)))
+                    httpRows=sum(r.n for r in rows), matchingRows=sum(r.n for r in rows if r.domain in self.watchlist)))
         if any(q['id'] in PAGE_IDS for q in queries):
-            events = self.sql(f'SELECT eventid,eventtime,eventtype,cid,sid,_file path,_pos pos FROM {source}').collect()
-            self.page_selection = select_pages(events)
+            if self.distributed:
+                total = self.stats(self.map)['rows']
+                self.page_selection = distributed_pages(self, source, total)
+                paths = {r[0] for r in self.sql(f'SELECT file_path FROM {self.map}.files').collect()}
+            else:
+                events = self.sql(f'SELECT eventid,eventtime,eventtype,cid,sid,_file path,_pos pos FROM {source}').collect()
+                total = len(events)
+                self.page_selection = select_pages(events)
+                self.locations = {e.eventid:(e.path,e.pos) for e in events}
+                paths = {e.path for e in events}
             self.save('page-index-selection.json', self.page_selection)
-            self.locations = {e.eventid:(e.path,e.pos) for e in events}
-            groups = inspect_pages(self, {e.path for e in events}, 'selective-decoding' in self.choice['diagnostics'])
+            groups = inspect_pages(self, paths, 'selective-decoding' in self.choice['diagnostics'])
             self.page_groups = groups
             if 'selective-decoding' in self.choice['diagnostics']:
                 self.geometry = page_geometry(groups, self.locations)
-            if sum(g['rows'] for g in groups) != len(events):
+            if sum(g['rows'] for g in groups) != total:
                 raise RuntimeError('Page index inventory disagrees with the pinned row count')
             self.save('page-index-pages.json', groups)
             params.update(page_parameters(self.page_selection, lit))
@@ -114,17 +125,26 @@ class Queries:
     def run_queries(self, state):
         from analytics_reference import Reference, fingerprint
         queries = self.selected()
-        if state['distribution']['rows'] > 50000:
+        if not self.distributed and state['distribution']['rows'] > 50000:
             raise ValueError('The local reference is bounded to 50,000 rows')
         params = self.calibration(queries)
-        reference = Reference(self, params)
+        if self.distributed:
+            from analytics_scaled import ScaleReference
+            reference = ScaleReference(self, state, params)
+        else:
+            reference = Reference(self, params)
         summary = []
         features = {q['id']:q['feature'] for q in queries}
-        for qid, layout, case, text, evidence in self.workload(queries, params, reference):
+        runs = self.workload(queries, params, reference)
+        if getattr(self, 'rotating', False):
+            runs = self.rotating_workload(queries, params, reference, state)
+        for qid, layout, case, text, evidence in runs:
             name = '-'.join([qid,layout,case])
             (self.root/(name+'.sql')).write_text(text+';\n')
-            for rep in range(1, self.args.repetitions+1):
-                label = f'{name}-{rep}'
+            if self.distributed:
+                reference.prepare(qid, case)
+            for rep in range(1-self.args.warmups, self.args.repetitions+1):
+                label = f'{name}-{rep}' if rep else name+'-warmup'
                 print('Executing',label,flush=True)
                 details = dict(evidence)
 
@@ -148,7 +168,7 @@ class Queries:
                     trace.begin()
                 try:
                     frame, output, collected = self.measured(label, execute, query=qid, table=layout,
-                                                             case=case, warmup=False, repetition=rep)
+                                                             case=case, warmup=rep==0, repetition=rep)
                 finally:
                     if trace:
                         ranges = json.loads(trace.finish())
@@ -164,6 +184,8 @@ class Queries:
                     self.shared.check_late_filter_output(feature, output, self.late_filter)
                     self.shared.check_powershell_hunt(feature, output, self.powershell_selection)
                 verdict = reference.check(qid, case, frame, output, collected)
+                if not rep:
+                    continue
                 summary.append(dict(label=label, query=qid, case=case, table=layout, evidence=details,
                                     plan={**join_evidence(plan), **operators},
                                     scans=scans, localReads=reads,
@@ -171,6 +193,17 @@ class Queries:
                 self.save('query-validation.json',summary)
         self.save('powershell-hunt-selection.json',self.powershell_selection)
         self.report(state, summary)
+
+    def rotating_workload(self, queries, params, reference, state):
+        for layout in LAYOUTS:
+            batch = [dict(q, layouts=[layout]) for q in queries if layout in q.get('layouts',['map'])]
+            if not batch:
+                continue
+            if layout == 'map':
+                yield from self.workload(batch, params, reference)
+            else:
+                with self.temporary_layout(layout, state) as table:
+                    yield from self.workload(batch, dict(params, **{layout:table}), reference)
 
     def workload(self, queries, params, reference):
         hits = {}
@@ -207,7 +240,7 @@ class Queries:
                 yield qid,layout,case,text,dict(diagnostic=diagnostic, **details)
 
     def report(self, state, summary):
-        measured = {r['label']:r for r in map(json.loads,self.records.read_text().splitlines()) if 'query' in r}
+        measured = {r['label']:r for r in map(json.loads,self.records.read_text().splitlines()) if 'query' in r and not r['warmup']}
         if len(measured) != len(summary) or set(measured) != {r['label'] for r in summary}:
             raise RuntimeError('Missing or duplicated query measurements')
         results = [dict(row, wallSeconds=measured[row['label']]['wallSeconds'],
@@ -223,7 +256,9 @@ class Queries:
         self.save('summary.json',dict(queries=len(self.choice['ids']), cases=len(summary)//self.args.repetitions,
                   executions=len(summary), validated=len(summary), suites=self.choice['suites'],
                   version=state['version'], snapshots={k:v['snapshot'] for k,v in state['tables'].items()},
-                  validation='Bounded Python reference over pinned inputs. Timings are local diagnostics.'))
+                  warmupsPerCase=self.args.warmups, repetitions=self.args.repetitions,
+                  validation=('Spark control queries on the pre-sort MAP, equivalent queries and bounded checks.'
+                              if self.distributed else 'Bounded Python reference over pinned inputs. Timings are local diagnostics.')))
 
 
 def layout_fields(layout, params, shared):

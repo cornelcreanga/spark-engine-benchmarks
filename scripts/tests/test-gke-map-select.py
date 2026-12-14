@@ -104,6 +104,26 @@ class Submission(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'Stale query runtime'):app.submit()
         finally:m.STATE=previous
 
+    def test_analytics_s_assets_and_manifest(self):
+        args = argparse.Namespace(size='analytics-s', engine='oss', phase='prepare',
+                                  query_ids=None, prepared=None, reference=None)
+        files = m.analytics_files(args)
+        self.assertIn('dataset.targetBytes=53687091200', files['config/workloads/ocsf-analytics-s.properties'])
+        self.assertIn('analytics_scaled.py',files)
+        self.assertNotIn('prepared.json',files)
+        args.phase = 'queries'
+        with self.assertRaisesRegex(ValueError, 'prepared'):
+            m.analytics_files(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            args.prepared = Path(tmp)/'prepared.json'
+            tables = {'map':dict(table='bench.analytics_s_v1.events_map')}
+            tables.update({str(i):{} for i in range(9)})
+            args.prepared.write_text(json.dumps(dict(version='analytics-v1',tables=tables)))
+            self.assertEqual(json.loads(m.analytics_files(args)['prepared.json'])['tables'],tables)
+            args.engine = 'comet'
+            with self.assertRaisesRegex(ValueError, 'OSS'):
+                m.analytics_files(args)
+
     def test_comet_full_submission(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp=Path(tmp);m.STATE=tmp/'runs'

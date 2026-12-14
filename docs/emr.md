@@ -19,3 +19,21 @@ The driver copies its stdout to `<run>/driver-stdout.log` under `emr.s3Prefix`, 
 For a smoke input, include `../emr/smoke.properties` from the local overlay and
 override all site-specific values in that overlay itself. The run commands require
 an existing live cluster; start with the plan and inspect the effective settings.
+
+
+## S workload for MAP generation and compaction
+
+The EMR CLI uses the shared generator and compaction jobs on Spark 3.5.
+For the 50 GiB input, render the plan with the workload override below.
+Use the same override for prepare, run, validation and reset. Verify access
+to the dedicated `analytics_s_v1` namespace in the chosen catalog first.
+
+```bash
+./gradlew :emr-jobs:engineJars
+scripts/bench-emr plan config/local/my-emr.properties config/engines/emr/oss.properties \
+  --workload config/workloads/ocsf-analytics-s.properties
+```
+
+The [61-query analytics workflow](local-analytics.md#run-the-s-profile)
+requires a separate Spark 4.1 runner. An EMR compaction run does not create
+the derived tables or run those queries.

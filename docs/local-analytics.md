@@ -83,6 +83,52 @@ The four event representations also require a `select_sorted` tag. Queries
 read those explicit sorted snapshot IDs and the tagged join inputs. The
 customer-only layout requires a fresh warehouse. Older warehouses are preserved.
 
+## Run the S profile
+
+[Size S](../config/workloads/ocsf-analytics-s.properties) targets **50 GiB of
+committed MAP Parquet files** before sorting, with 5% tolerance. It uses the
+same hour, 256 customers, 64 machines per customer, 14 event classes and 50
+customer buckets as the 200 GiB profile. All derived tables share those
+events. The size target applies once, to the source. Save the exact session
+count and event count from `generated.json` when comparing runs.
+
+Start with a fresh directory. Run these commands separately to inspect disk
+usage between phases. The default `--phase all` also works in a fresh directory.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --size s --phase generate --output build/analytics/s
+python3 scripts/benchmarks/local-analytics.py --size s --phase prepare --output build/analytics/s
+python3 scripts/benchmarks/local-analytics.py --size s --phase queries --output build/analytics/s \
+  --suite full --warmups 1 --repetitions 5
+```
+
+Local S requests eight CPUs, an 18 GiB container limit and a 14 GiB JVM heap.
+Separate generation and preparation jobs use two CPU slots per task. Separate
+query jobs use one. The local warehouse retains the original and sorted MAP
+snapshots and six join tables. Budget space for both MAP snapshots, the join
+tables, one additional full layout and Spark shuffle and spill. Check actual
+usage before running on a shared disk.
+
+For S, the runner processes all MAP cases first. It writes each required
+NESTED, VARIANT or MIXED layout from sorted MAP into a unique temporary
+Iceberg table, checks physical order and the full logical fingerprint, pins
+the snapshot for its cases and drops only that temporary table afterward.
+`layout-*.json` records its statistics. Reruns rebuild those temporary
+layouts. The first seven tables remain pinned in `prepared.json`. To test
+this workflow on the 10,000-event fixture, use `--rotate-layouts` in every
+phase. The extra reader diagnostics, stream tracing and paired Trino check
+require the default smoke workflow with all layouts retained.
+
+The scale checks compare distributed fingerprints to controls over the
+pre-sort MAP and pinned join inputs. Equivalent cases share a control.
+Q29 checks exact machine rates and percentile rank. Q54 verifies the actual
+returned subset against the customer and event IDs. Q46 checks partition
+ordering and boundaries outside timing. This differential check shares
+Spark SQL semantics with the measured run. Keep the independent small
+Python reference as a separate correctness check. Warm-ups are recorded
+separately and excluded from the measured summary. Local timings describe
+one machine. See [GKE](gke.md#analytics-s-pilot) for a distributed deployment.
+
 ## Five implementation phases
 
 ### 1. Generate a dense hour

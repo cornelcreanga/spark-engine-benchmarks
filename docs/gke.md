@@ -80,6 +80,33 @@ concurrent active driver pods. Use `--size full --phase prepare --engine oss` to
 generate/sort the full input, then `--size full --phase queries` separately for
 OSS and Comet. Collect each run before submitting the next.
 
+## Analytics S pilot
+
+The experimental `--size analytics-s` path uses OSS Spark 4.1.4 and a fresh
+`bench.analytics_s_v1` namespace. Follow the same lifecycle and bootstrap
+procedure above. Review resource placement for five executors. The cloud
+workflow retains all ten tables, including the original and sorted copies
+of all four event layouts. A 50 GiB MAP target can therefore require several
+hundred GiB of storage. Only the local workflow rotates temporary layouts.
+
+```bash
+python3 scripts/benchmarks/gke-map-select.py submit --connection infrastructure/gke/local/connection.json \
+  --size analytics-s --phase prepare --engine oss --executors 5
+python3 scripts/benchmarks/gke-map-select.py watch --connection infrastructure/gke/local/connection.json
+# Replace PREPARE_RUN with the collected directory name.
+python3 scripts/benchmarks/gke-map-select.py submit --connection infrastructure/gke/local/connection.json \
+  --size analytics-s --phase queries --engine oss --executors 5 \
+  --prepared build/gke-select/PREPARE_RUN/results/prepared.json --warmups 1 --repetitions 5
+python3 scripts/benchmarks/gke-map-select.py watch --connection infrastructure/gke/local/connection.json
+```
+
+Use the original preparation manifest for subsequent query jobs. The runner
+checks the generator fingerprint, all snapshots, tags and schemas. It runs
+the 116 standard cases unless `--query-ids` restricts the selection. See
+[scale validation](local-analytics.md#run-the-s-profile). As in the local
+fixture, adaptive execution and Iceberg vectorization are disabled. The
+MAP-only settings below apply to `--size smoke` and `--size full`.
+
 ## Input and measurement contract
 
 `config/workloads/ocsf-200g-select.properties` targets **200 GiB of committed MAP

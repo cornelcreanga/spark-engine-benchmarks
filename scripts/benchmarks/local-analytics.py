@@ -21,10 +21,11 @@ SHA512 = ('ac1e2cb00970309f0c6bf241fabf334aef373c1f3e3b443181d429d5f2c0903a'
 CONFIGS = ['base.properties', 'resources/default/common.properties', 'calibration/public-profile.json',
            'calibration/public-process-profile.json', 'workloads/ocsf-default.properties',
            'workloads/ocsf-10g-select.properties', 'workloads/ocsf-200g-select.properties',
-           'workloads/ocsf-analytics-v1.properties', 'workloads/ocsf-analytics-smoke.properties']
+           'workloads/ocsf-analytics-v1.properties', 'workloads/ocsf-analytics-smoke.properties',
+           'workloads/ocsf-analytics-s.properties']
 
 
-def stage(runtime):
+def stage(runtime, size):
     subprocess.run(['./gradlew', '--offline', ':jobs-spark40:jar'], cwd=ROOT, check=True)
     runtime.mkdir()
     shutil.copyfile(ROOT/'jobs/spark40/build/libs/spark-bench-jobs-spark40.jar', runtime/'jobs.jar')
@@ -47,14 +48,14 @@ def stage(runtime):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT/'config'/name, dest)
     for name in ('run-select.py', 'run-analytics.py', 'analytics_tables.py', 'analytics_queries.py',
-                 'analytics_reference.py', 'analytics_pages.py', 'analytics_suites.py',
+                 'analytics_reference.py', 'analytics_scaled.py', 'analytics_pages.py', 'analytics_suites.py',
                  'analytics_diagnostics.py', 'analytics_storage.py', 'cdc_model.py', 'trino_pages.py', 'trino-select.py'):
         shutil.copyfile(ROOT/'scripts/benchmarks'/name, runtime/name)
     (runtime/'sql').mkdir()
     for name in ('queries.json', 'powershell-hunt.json', 'regex-rules.json', 'analytics-v1.json'):
         shutil.copyfile(ROOT/'sql/select'/name, runtime/'sql'/name)
     (runtime/'local.properties').write_text(
-        'config.parent=config/base.properties\nconfig.workload=config/workloads/ocsf-analytics-smoke.properties\n'
+        f'config.parent=config/base.properties\nconfig.workload=config/workloads/ocsf-analytics-{size}.properties\n'
         'catalog.warehouse=file:///data/warehouse\nspark.version=4.1.4\n')
     for filename, number, entry in [
             ('passwd', os.getuid(), f'bench:x:{os.getuid()}:{os.getgid()}:Local Spark:/tmp:/bin/bash'),
@@ -69,7 +70,11 @@ def stage(runtime):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--phase', choices=['all','prepare','queries'], default='all')
+    parser.add_argument('--size', choices=['smoke','s'], default='smoke')
+    parser.add_argument('--phase', choices=['all','generate','prepare','queries'], default='all')
+    parser.add_argument('--rotate-layouts', action='store_true',
+                        help='Keep MAP and the six join tables. Validate and query temporary layouts one at a time.')
+    parser.add_argument('--warmups', type=int, choices=[0,1], default=0)
     parser.add_argument('--repetitions', type=int, choices=range(1,11), default=1)
     parser.add_argument('--query-ids', default='')
     parser.add_argument('--suite', action='append', choices=SUITES,
@@ -85,9 +90,13 @@ def main():
         chosen = selection(args.suite, args.query_ids)
     except ValueError as exc:
         parser.error(str(exc))
-    if args.phase == 'prepare' and (args.suite or args.query_ids or args.trace_reads):
+    if args.phase in ('prepare', 'generate') and (args.suite or args.query_ids or args.trace_reads):
         parser.error('Query selections require --phase queries or --phase all')
-    if args.trino_page_index and (args.phase == 'prepare' or not set(PAGE_IDS).issubset(chosen['ids'])):
+    scaled = args.size == 's'
+    rotate = scaled or args.rotate_layouts
+    if rotate and (args.trace_reads or args.trino_page_index or chosen['diagnostics']):
+        parser.error('Local tracing, Trino and optional diagnostics require the smoke profile')
+    if args.trino_page_index and (args.phase in ('prepare', 'generate') or not set(PAGE_IDS).issubset(chosen['ids'])):
         parser.error('--trino-page-index requires a query run including Q49 through Q53')
     root = args.output.resolve()
     if not root.is_relative_to(ROOT/'build') or root == ROOT/'build':
@@ -95,13 +104,16 @@ def main():
     if args.phase == 'queries':
         if not (root/'prepared.json').is_file():
             parser.error('No completed input in this directory')
+    elif args.phase == 'prepare' and (root/'generated.json').is_file():
+        if (root/'prepared.json').exists():
+            parser.error('Preparation already completed')
     else:
         root.mkdir(parents=True, exist_ok=False)
     run = datetime.now(timezone.utc).strftime('run-%Y%m%d-%H%M%S-%f')
     dest = root/run
     dest.mkdir()
     runtime = dest/'runtime'
-    stage(runtime)
+    stage(runtime, args.size)
     opts = {'spark.sql.extensions':'org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions',
             'spark.sql.catalog.bench':'org.apache.iceberg.spark.SparkCatalog',
             'spark.sql.catalog.bench.type':'hadoop', 'spark.sql.catalog.bench.warehouse':'file:///data/warehouse',
@@ -116,27 +128,36 @@ def main():
             'spark.sql.iceberg.vectorization.enabled':str(args.vectorized).lower(), 'spark.ui.enabled':'false',
             'spark.io.compression.codec':'zstd', 'spark.sql.parquet.compression.codec':'zstd',
             'spark.driver.extraJavaOptions':'-XX:ActiveProcessorCount=5'}
+    cores, memory, heap = (8, '18g', '14g') if scaled else (5, '12g', '8g')
+    if scaled:
+        opts.update({'spark.sql.shuffle.partitions':'100',
+                     'spark.driver.extraJavaOptions':f'-XX:ActiveProcessorCount={cores}',
+                     'spark.task.cpus':'2' if args.phase != 'queries' else '1',
+                     'spark.local.dir':'/data/'+run+'/scratch'})
     if args.trace_reads:
         opts.update({'spark.driver.extraClassPath':'/opt/spark/bench/jobs.jar',
                      'spark.hadoop.fs.file.impl':'dev.sparkbench.benchmarks.LocalReadTrace',
                      'spark.hadoop.fs.file.impl.disable.cache':'true'})
     command = ['docker','run','--rm','--network=none','--hostname=localhost','--user',f'{os.getuid()}:{os.getgid()}',
-               '--cpus','5','--memory','12g','-e','SPARK_LOCAL_IP=127.0.0.1','-e','HOME=/tmp','-e','TZ=UTC',
+               '--cpus',str(cores),'--memory',memory,'-e','SPARK_LOCAL_IP=127.0.0.1','-e','HOME=/tmp','-e','TZ=UTC',
                '-v',f'{root}:/data','-v',f'{runtime}:/opt/spark/bench:ro',
                '-v',f'{runtime}/passwd:/etc/passwd:ro','-v',f'{runtime}/group:/etc/group:ro',
-               IMAGE,'driver','--master','local[5]','--driver-memory','8g','--jars',
+               IMAGE,'driver','--master',f'local[{cores}]','--driver-memory',heap,'--jars',
                '/opt/spark/bench/iceberg.jar,/opt/spark/bench/jobs.jar']
     for key, value in opts.items():
         command.extend(['--conf', key+'='+value])
-    command.extend(['/opt/spark/bench/run-analytics.py','--output','/data/'+run,'--phase',args.phase,
+    command.extend(['/opt/spark/bench/run-analytics.py','--output','/data/'+run,'--phase',args.phase,'--size',args.size,
                     '--repetitions',str(args.repetitions)])
+    if rotate:
+        command.append('--rotate-layouts')
+    command.extend(['--warmups',str(args.warmups)])
     for name in args.suite or []:
         command.extend(['--suite',name])
     if args.trace_reads:
         command.append('--trace-reads')
     if args.query_ids:
         command.extend(['--query-ids',args.query_ids])
-    (dest/'plan.json').write_text(json.dumps(dict(image=IMAGE, config=opts, selection=chosen,
+    (dest/'plan.json').write_text(json.dumps(dict(image=IMAGE, config=opts, selection=chosen, size=args.size, cores=cores, memory=memory, heap=heap,
         artifacts={str(p.relative_to(runtime)):hashlib.sha256(p.read_bytes()).hexdigest()
                    for p in runtime.rglob('*') if p.is_file()}),indent=2))
     print('Local Spark diagnostics:', dest, flush=True)

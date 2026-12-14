@@ -81,3 +81,59 @@ def inspect_pages(app, paths, payload=False):
     if not any(min(g['indexedPages'].values()) > 1 for g in groups):
         raise RuntimeError('No row group has multiple indexed pages for every filter column')
     return groups
+
+
+def central_bounds(prefixes, total, hits):
+    """Select two zero-based global ranks using ranks local to event-ID prefixes."""
+    if not 0 < hits < total:
+        raise ValueError('Expected a nonempty proper subset of the input')
+    lo = (total - hits) // 2
+    ranks = []
+    offset = 0
+    for prefix, rows in sorted(prefixes):
+        for target in (lo, lo + hits):
+            if offset <= target < offset + rows:
+                ranks.append((prefix, target - offset + 1))
+        offset += rows
+    if offset != total or len(ranks) != 2:
+        raise ValueError('Event-ID histogram differs from the prepared input')
+    return ranks
+
+
+def distributed_pages(app, source, total):
+    """Match select_pages using bounded aggregates, without collecting the event IDs."""
+    lit = app.shared.literal
+    by_machine = f"""SELECT cid,sid,count(*) n,count(DISTINCT eventtime) times
+                      FROM {source} WHERE eventtype='file_activity' GROUP BY cid,sid"""
+    candidate = app.sql(f"""WITH machines AS ({by_machine}),
+        customers AS (SELECT cid,min(sid) first_sid,max(sid) last_sid
+                      FROM machines GROUP BY cid HAVING count(*)>=3)
+        SELECT * FROM machines JOIN customers USING (cid) WHERE times>=2
+        ORDER BY n DESC,cid,sid LIMIT 1""").first()
+    if not candidate:
+        raise ValueError('No suitable file activity for page probes')
+    width = max(1, candidate.times // 20)
+    middle = (candidate.times - width) // 2
+    counts = app.sql(f"""WITH moments AS (
+        SELECT eventtime,count(*) n FROM {source} WHERE eventtype='file_activity'
+        AND cid={lit(candidate.cid)} AND sid={lit(candidate.sid)} GROUP BY eventtime),
+        positions AS (SELECT *,row_number() OVER (ORDER BY eventtime) pos FROM moments)
+        SELECT min(eventtime) start_time,max(eventtime) end_time,
+            sum(if(pos<={middle+width},n,0)) hits FROM positions
+        WHERE pos BETWEEN {middle+1} AND {middle+width+1}""").first()
+    # Event IDs are UUIDs. A three-digit histogram bounds the driver to 4096 counts.
+    prefixes = app.sql(f"""SELECT substr(eventid,1,3) prefix,count(*) n
+                            FROM {source} GROUP BY substr(eventid,1,3)""").collect()
+    ranks = central_bounds(prefixes, total, counts.hits)
+    filters = ' OR '.join(f'(prefix={lit(key)} AND pos={pos})' for key,pos in ranks)
+    chosen = ','.join(lit(key) for key,_ in ranks)
+    boundaries = app.sql(f"""WITH sample AS (
+            SELECT eventid,substr(eventid,1,3) prefix FROM {source}
+            WHERE substr(eventid,1,3) IN ({chosen})),
+        ranked AS (SELECT *,row_number() OVER (PARTITION BY prefix ORDER BY eventid) pos FROM sample)
+        SELECT eventid FROM ranked WHERE {filters} ORDER BY eventid""").collect()
+    low, high = (row.eventid for row in boundaries)
+    return dict(cid=candidate.cid, sid=candidate.sid, sids=[candidate.first_sid,candidate.last_sid],
+                machineRows=candidate.n, start=counts.start_time.isoformat(' '),
+                end=counts.end_time.isoformat(' '), windowRows=counts.hits, low=low, high=high,
+                totalRows=total)

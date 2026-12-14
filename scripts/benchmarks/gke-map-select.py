@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build, bootstrap, submit and collect GKE Standard MAP-only query benchmarks."""
+"""Build, bootstrap, submit and collect GKE Standard query benchmarks."""
 import argparse
 import datetime
 import hashlib
@@ -14,6 +14,28 @@ import urllib.error
 ROOT=Path(__file__).resolve().parents[2]
 STATE=ROOT/'build/gke-select'
 NS='spark-bench'
+
+
+def analytics_files(args):
+    if args.engine != 'oss' or args.phase not in ('prepare', 'queries') or args.reference:
+        raise ValueError('analytics-s requires separate OSS prepare and queries jobs')
+    if (args.phase == 'queries') != bool(args.prepared):
+        raise ValueError('Specify --prepared only and always for analytics-s queries')
+    if args.phase == 'prepare' and args.query_ids:
+        raise ValueError('Cannot select queries during preparation')
+    files = {name:(ROOT/'scripts/benchmarks'/name).read_text() for name in (
+        'run-analytics-gke.py', 'analytics_tables.py', 'analytics_queries.py', 'analytics_suites.py',
+        'analytics_diagnostics.py', 'analytics_reference.py', 'analytics_scaled.py', 'analytics_pages.py', 'cdc_model.py')}
+    for profile in ('ocsf-analytics-v1', 'ocsf-analytics-s'):
+        path = 'config/workloads/' + profile + '.properties'
+        files[path] = (ROOT/path).read_text()
+    if args.prepared:
+        state = json.loads(args.prepared.read_text())
+        if (state['tables']['map']['table'] != 'bench.analytics_s_v1.events_map'
+                or len(state['tables']) != 10 or state['version'] != 'analytics-v1'):
+            raise ValueError('Expected the completed S preparation manifest')
+        files['prepared.json'] = json.dumps(state, separators=(',', ':'))
+    return files
 
 
 def run(command, **kwargs):
@@ -96,7 +118,7 @@ class Gke:
         write(STATE/'images.json',dict(oss=spark,comet=spark,init=init,catalog=catalog))
         print('Pinned public images and runtime checksums recorded; application JAR staged privately',flush=True)
 
-    def runtime(self, engine, name):
+    def runtime(self, engine, name, extra_files=None):
         images=json.loads((STATE/'images.json').read_text())
         base=json.loads((STATE/'runtime-base.json').read_text())
         config_name=name+'-runtime'
@@ -112,9 +134,15 @@ class Gke:
                    'resources':{'requests':{'ephemeral-storage':'50Gi'},'limits':{'ephemeral-storage':'200Gi'}}}]}}
         template['spec']['topologySpreadConstraints']=[dict(maxSkew=1,topologyKey='kubernetes.io/hostname',whenUnsatisfiable='DoNotSchedule',labelSelector={'matchLabels':{'benchmark-executor-group':name}})]
         files=dict(base['files']);files['executor-template.json']=json.dumps(template)
+        files.update(extra_files or {})
         payload=dict(application=base['application'],artifacts=base['artifacts'][engine],files=files)
-        self.apply({'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':config_name},
-                    'data':{'runtime.json':json.dumps(payload),'init.py':(ROOT/'scripts/benchmarks/gke-runtime-init.py').read_text()}})
+        runtime={'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':config_name},
+                 'data':{'runtime.json':json.dumps(payload),'init.py':(ROOT/'scripts/benchmarks/gke-runtime-init.py').read_text()}}
+        if extra_files:
+            # Each runtime is immutable and unique. Avoid kubectl apply's 256 KiB annotation limit.
+            self.kubectl('create','-f','-',input=json.dumps(runtime),text=True)
+        else:
+            self.apply(runtime)
         return volumes,init
 
     def bootstrap(self):
@@ -157,6 +185,10 @@ class Gke:
 
     def submit(self):
         args,c=self.args,self.c
+        analytics=getattr(args,'size',None)=='analytics-s'
+        extra_files=analytics_files(args) if analytics else None
+        if not analytics and getattr(args, 'prepared', None):
+            raise ValueError('--prepared is only for analytics-s')
         if args.phase=='retain-sorted' and (args.engine!='oss' or not getattr(args,'expected_snapshot',None)):
             raise ValueError('retain-sorted requires OSS and --expected-snapshot')
         if getattr(args,'drop_smoke',False) and args.phase!='retain-sorted':
@@ -170,9 +202,9 @@ class Gke:
         if any(staged.get(name)!=path.read_text() for name,path in assets.items()):
             raise RuntimeError('Stale query runtime; re-run the images command before submitting')
         budget=getattr(args,'executor_budget',38)
-        executors=getattr(args,'executors',None) or (1 if args.size=='smoke' else 14)
+        executors=getattr(args,'executors',None) or (1 if args.size=='smoke' else 5 if analytics else 14)
         if not 1<=executors<=14:raise ValueError('Executor count must be between 1 and 14')
-        if (args.size=='full' and budget==38 and c.get('machine_type')=='c4-highmem-16-lssd'
+        if (args.size!='smoke' and budget==38 and c.get('machine_type')=='c4-highmem-16-lssd'
                 and executors>2*int(c['nodes'])):
             raise ValueError('38 GiB executors fit at most two per C4 16-vCPU GKE node; use --executors 10 on five nodes, or explicitly select a different memory/node configuration')
         task_slots=getattr(args,'task_slots',6)
@@ -197,9 +229,14 @@ class Gke:
         if args.size=='smoke':props.update({'dataset.targetBytes':'1073741824','dataset.buckets':'2',
           'dataset.calibrationRows':'100','dataset.minBatches':'4','dataset.maxBatchRows':'10000','dataset.partitions':'6',
           'dataset.sizeTolerance':'0.15','spark.shufflePartitions':'12'})
+        if analytics:
+            props['config.workload']='/opt/spark/bench/config/workloads/ocsf-analytics-s.properties'
+            del props['catalog.table'],props['catalog.namespace']
+            props['spark.version']='4.1.4'
+            props['validation.enabled']='true'
         properties=''.join(k+'='+v+'\n' for k,v in props.items())
         self.apply({'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':name+'-config'},'data':{'effective.properties':properties}})
-        runtime_volumes,runtime_init=self.runtime(args.engine,name)
+        runtime_volumes,runtime_init=self.runtime(args.engine,name,extra_files)
         volumes=[{'name':'config','configMap':{'name':name+'-config'}},{'name':'work','emptyDir':{}},{'name':'spark-local-dir-1','emptyDir':{'sizeLimit':'50Gi'}}]
         mounts=[{'name':'config','mountPath':'/config'},{'name':'work','mountPath':'/work'},{'name':'spark-local-dir-1','mountPath':'/data/local'}]
         volumes.extend(runtime_volumes)
@@ -229,7 +266,13 @@ class Gke:
           'spark.sql.ui.retainedExecutions':'200','spark.ui.retainedStages':'500','spark.sql.catalog.bench.http-client.apache.max-connections':'200'}
         # Wide MAP Parquet writers can exhaust heap with six concurrent tasks.
         # Preparation is outside query timings; retain six slots for query jobs.
-        if args.size=='full' and args.phase=='prepare':conf['spark.task.cpus']='3'
+        if args.size!='smoke' and args.phase=='prepare':conf['spark.task.cpus']='3'
+        if analytics:
+            conf.update({'spark.sql.sources.v2.bucketing.enabled':'true',
+                         'spark.sql.sources.v2.bucketing.pushPartValues.enabled':'true',
+                         'spark.sql.iceberg.planning.preserve-data-grouping':'true',
+                         'spark.sql.adaptive.enabled':'false', 'spark.sql.debug.maxToStringFields':'512',
+                         'spark.sql.iceberg.vectorization.enabled':'false'})
         if args.engine=='comet':conf.update({'spark.plugins':'org.apache.spark.CometPlugin',
           'spark.shuffle.manager':'org.apache.spark.sql.comet.execution.shuffle.CometShuffleManager',
           'spark.comet.expression.RLike.enabled':'true','spark.comet.expression.RLike.allowIncompatible':'true',
@@ -241,7 +284,8 @@ class Gke:
                  '--executor-cores',str(task_slots),'--jars','/opt/spark/bench/spark-bench-jobs.jar']
         for k,v in conf.items():command+=['--conf',k+'='+v]
         uri='gs://'+c['bucket']+'/query-results/'+name
-        command+=['/opt/spark/bench/run-map-select.py','--properties','/config/effective.properties','--output','/work/results',
+        script='run-analytics-gke.py' if analytics else 'run-map-select.py'
+        command+=['/opt/spark/bench/'+script,'--properties','/config/effective.properties','--output','/work/results',
                   '--results-uri',uri,'--phase',args.phase,'--engine',args.engine]
         command+=['--warmups',str(getattr(args,'warmups',1)),'--repetitions',str(getattr(args,'repetitions',2))]
         if getattr(args,'query_ids',None):command+=['--query-ids',args.query_ids]
@@ -307,7 +351,8 @@ def main():
     p.add_argument('action',choices=['images','bootstrap','submit','watch'])
     p.add_argument('--connection',type=Path,required=True)
     p.add_argument('--engine',choices=['oss','comet'],default='oss')
-    p.add_argument('--size',choices=['smoke','full'],default='smoke')
+    p.add_argument('--size',choices=['smoke','full','analytics-s'],default='smoke')
+    p.add_argument('--prepared',type=Path,help='Exact prepared.json from a completed analytics-s preparation')
     p.add_argument('--phase',choices=['prepare','queries','all','retain-sorted','regex-probe'],default='all')
     p.add_argument('--expected-snapshot',type=int,help='Required current sorted snapshot for destructive history retention')
     p.add_argument('--drop-smoke',action='store_true',help='Also purge the dedicated 1 GiB GKE smoke table during retain-sorted')

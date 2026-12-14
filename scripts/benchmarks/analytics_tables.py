@@ -1,5 +1,8 @@
 """One MAP generation, lossless layout projections and deterministic join inputs."""
 import json
+from contextlib import contextmanager
+import shutil
+from uuid import uuid4
 
 HTTP = {
     'domain': ('http_request.url.domain', 'string'),
@@ -59,17 +62,26 @@ def restore_map(mixed):
 
 
 class Tables:
+    rotating = False
+
+    def table_name(self, key):
+        namespace = self.map.rsplit('.', 1)[0]
+        return self.map if key == 'map' else namespace + '.' + NAMES[key]
+
     def current(self, table):
         return int(self.sql(f"SELECT snapshot_id FROM {table}.refs WHERE name='main'").first()[0])
 
     def verify_pins(self, state):
+        keys = set(NAMES) | {'map'}
+        if self.rotating:
+            keys.difference_update(LAYOUTS[1:])
         if (state['version'] != VERSION or state['sourceFingerprint'] !=
                 str(self.lib.dataset.Generator.inputFingerprint(self.c)) or
-                set(state['tables']) != set(NAMES) | {'map'}):
+                set(state['tables']) != keys):
             raise RuntimeError('Incompatible analytics input')
         self.lib.dataset.Generator.verifyExistingInput(self.spark._jsparkSession, self.c)
         for key, entry in state['tables'].items():
-            table = self.map if key == 'map' else 'bench.events.' + NAMES[key]
+            table = self.table_name(key)
             schema = json.loads(self.spark.table(table).schema.json())
             if entry['table'] != table or self.current(table) != entry['snapshot'] or entry['schema'] != schema:
                 raise RuntimeError('Input snapshot changed: ' + table)
@@ -107,31 +119,110 @@ class Tables:
         if snapshot == entry['snapshot'] or stats['rows'] != entry['stats']['rows']:
             raise RuntimeError('Expected a new sorted snapshot with the same row count: ' + table)
         self.views[key] = f'{table} VERSION AS OF {snapshot}'
+        inversions = self.verify_order(self.views[key], table, stats)
+        entry.update(inputSnapshot=entry['snapshot'], inputStats=entry['stats'],
+                     snapshot=snapshot, stats=stats, sortOrder=order, inversions=inversions,
+                     procedure=[r.asDict() for r in result])
+
+    def verify_order(self, view, table, stats):
         # Inspect physical row positions. A declared sort order alone cannot prove
         # that a writer actually sorted the Parquet files.
         check = self.sql(f"""WITH records AS (
               SELECT _file path, _pos pos, struct(eventtype,cid,sid,eventtime) keys
-              FROM {self.views[key]}),
+              FROM {view}),
             pairs AS (SELECT keys,lag(keys) OVER (PARTITION BY path ORDER BY pos) prev FROM records)
             SELECT count(*) rows, count_if(prev > keys) inversions FROM pairs""").first()
         if check.rows != stats['rows'] or check.inversions:
             raise RuntimeError('Incorrect physical sort order: ' + table)
-        entry.update(inputSnapshot=entry['snapshot'], inputStats=entry['stats'],
-                     snapshot=snapshot, stats=stats, sortOrder=order, inversions=check.inversions,
-                     procedure=[r.asDict() for r in result])
+        return check.inversions
 
-    def prepare_tables(self):
-        if (self.prepared.exists() or self.spark.catalog.tableExists(self.map) or
-                any(self.spark.catalog.tableExists('bench.events.' + n) for n in NAMES.values())):
-            raise RuntimeError('Choose a fresh warehouse for analytics preparation')
+    def scalar_fields(self):
+        return ','.join(self.shared.ident(k) for k in self.spark.table(self.map).columns if k != 'attributes')
+
+    def logical_digest(self, key, view):
+        attrs = 'attributes' if key == 'map' else restore_map(key == 'mixed')
+        digest = ('ocsf_variant_digest(to_json(attributes))' if key == 'variant'
+                  else f'ocsf_typed_map_digest(eventtype,{attrs})')
+        return self.consume(self.sql(f'SELECT {self.scalar_fields()},{digest} FROM {view}'))['fingerprint']
+
+    @contextmanager
+    def temporary_layout(self, key, state):
+        """One run-owned layout at a time. Never reuse or drop an existing table."""
+        if not self.rotating or key not in LAYOUTS[1:] or self.spark.conf.get(
+                'spark.sql.catalog.bench.type') != 'hadoop':
+            raise ValueError('Temporary representations require the local rotating runner')
+        if shutil.disk_usage(self.root).free < state['tables']['map']['stats']['bytes'] * 2:
+            raise RuntimeError('Insufficient free space for a derived layout and Spark scratch files')
+        name = self.table_name(key)+'_tmp_'+uuid4().hex
+        attrs = ('ocsf_typed_attributes(eventtype,attributes) AS attributes' if key == 'variant'
+                 else project_http(key == 'mixed'))
+        fmt = 3 if key in ('variant','mixed') else 2
+        query = f"SELECT {self.scalar_fields()},{attrs} FROM {self.views['map']}"
+        target = self.c.number('compaction.target-file-size-bytes')
+        order = self.c.eventSortOrder()
+        # The input is already customer-bucketed. Sort each output partition
+        # on write and verify actual Parquet positions before timing reads.
+        ddl = f"""CREATE TABLE {name} USING iceberg PARTITIONED BY ({state['partitioning']})
+            TBLPROPERTIES ('format-version'='{fmt}', 'write.distribution-mode'='none',
+              'write.parquet.compression-codec'='zstd','write.metadata.metrics.default'='full',
+              'write.target-file-size-bytes'='{target}', 'gc.enabled'='true')
+            AS {query} WHERE false"""
+        self.sql(ddl).collect()
+        try:
+            self.sql(f'ALTER TABLE {name} WRITE ORDERED BY {order}')
+            write = f'INSERT INTO {name} {query}'
+            (self.root/f'prepare-{key}.sql').write_text(ddl+';\n'+f'ALTER TABLE {name} WRITE ORDERED BY {order};\n'+write+';\n')
+            self.measured('prepare-'+key, lambda: self.sql(write).collect())
+            snapshot = self.current(name)
+            table = f'{name} VERSION AS OF {snapshot}'
+            stats = self.stats(name)
+            self.verify_order(table, name, stats)
+            actual = self.logical_digest(key, table)
+            if actual != state['inputFingerprint']:
+                raise RuntimeError('Temporary layout differs from the original MAP')
+            self.save('layout-'+key+'.json', dict(table=name, snapshot=snapshot, stats=stats,
+                      logicalFingerprint=actual, sortOrder=order, inversions=0, temporary=True,
+                      sourceSnapshot=state['tables']['map']['snapshot']))
+            yield table
+            if self.current(name) != snapshot:
+                raise RuntimeError('Temporary layout changed during queries')
+        finally:
+            self.sql(f'DROP TABLE {name} PURGE').collect()
+
+    def generate_source(self):
+        manifest = self.prepared.with_name('generated.json')
+        if manifest.exists() or self.prepared.exists() or self.spark.catalog.tableExists(self.map):
+            raise RuntimeError('Generation requires a fresh input')
         self.measured('generate-map', lambda: self.lib.dataset.Generator.prepare(
             self.spark._jsparkSession, self.c))
         source = self.current(self.map)
-        tag = self.sql(f"SELECT snapshot_id FROM {self.map}.refs WHERE name='benchmark_input'").first()
-        if not tag or tag[0] != source:
-            raise RuntimeError('Source is not at benchmark_input')
+        generator = self.lib.dataset.Generator
+        generator.verifyExistingInput(self.spark._jsparkSession, self.c)
+        with manifest.open('x') as out:
+            json.dump(dict(table=self.map, snapshot=source, stats=self.stats(self.map),
+                           sessions=generator.generatedIndices(self.spark._jsparkSession, self.c, source),
+                           sourceFingerprint=str(generator.inputFingerprint(self.c))), out, indent=2)
+
+    def prepare_tables(self):
+        if self.prepared.exists() or any(self.spark.catalog.tableExists(self.table_name(k)) for k in NAMES):
+            raise RuntimeError('Choose a fresh warehouse for analytics preparation')
+        manifest = self.prepared.with_name('generated.json')
+        if not manifest.exists():
+            self.generate_source()
+        entry = json.loads(manifest.read_text())
         fingerprint = str(self.lib.dataset.Generator.inputFingerprint(self.c))
-        state = dict(version=VERSION, sourceFingerprint=fingerprint, tables={})
+        if entry['table'] != self.map or entry['sourceFingerprint'] != fingerprint:
+            raise RuntimeError('Source contract differs from the generated table')
+        self.lib.dataset.Generator.verifyExistingInput(self.spark._jsparkSession, self.c)
+        source = self.current(self.map)
+        tag = self.sql(f"SELECT snapshot_id FROM {self.map}.refs WHERE name='benchmark_input'").first()
+        if not tag or tag[0] != source or entry['snapshot'] != source:
+            raise RuntimeError('Source is not at the generated benchmark_input')
+        sessions = self.lib.dataset.Generator.generatedIndices(self.spark._jsparkSession, self.c, source)
+        if sessions != entry['sessions'] or self.stats(self.map) != entry['stats']:
+            raise RuntimeError('Generated row or session inventory changed')
+        state = dict(version=VERSION, sourceFingerprint=fingerprint, sessions=sessions, tables={},
+                     rotateLayouts=self.rotating)
         self.views = {}
 
         def pin(key, table):
@@ -147,7 +238,7 @@ class Tables:
         aligned = f'bucket({buckets},eventid)'
 
         def create(key, query, partition=None):
-            name = 'bench.events.'+NAMES[key]
+            name = self.table_name(key)
             fmt = 3 if key in ('variant','mixed') else 2
             ddl = f'CREATE TABLE {name} USING iceberg '
             if partition:
@@ -161,22 +252,17 @@ class Tables:
             pin(key, name)
 
         events = self.views['map']
-        scalar = ','.join(self.shared.ident(k) for k in self.spark.table(self.map).columns if k != 'attributes')
-        for key in ('nested','variant','mixed'):
+        scalar = self.scalar_fields()
+        layouts = ('map',) if self.rotating else LAYOUTS
+        for key in layouts[1:]:
             attrs = ('ocsf_typed_attributes(eventtype,attributes) AS attributes' if key == 'variant'
                      else project_http(key == 'mixed'))
             create(key, f'SELECT {scalar},{attrs} FROM {events}', spec)
-        original = self.sql(f'SELECT {scalar},ocsf_typed_map_digest(eventtype,attributes) FROM {events}')
-        state['inputFingerprint'] = self.consume(original)['fingerprint']
-        # Reconstruct the logical attribute object, including missing versus empty arrays.
+        state['inputFingerprint'] = self.logical_digest('map', events)
         logical = {}
-        for key in LAYOUTS:
+        for key in layouts:
             self.sort_events(key, state['tables'][key])
-            attrs = 'attributes' if key == 'map' else restore_map(key == 'mixed')
-            digest = ('ocsf_variant_digest(to_json(attributes))' if key == 'variant'
-                      else f'ocsf_typed_map_digest(eventtype,{attrs})')
-            frame = self.sql(f'SELECT {scalar},{digest} FROM {self.views[key]}')
-            logical[key] = self.consume(frame)['fingerprint']
+            logical[key] = self.logical_digest(key, self.views[key])
             if logical[key] != state['inputFingerprint']:
                 raise RuntimeError('Logical event mismatch for '+key)
         state['logicalFingerprints'] = logical
@@ -230,9 +316,13 @@ class Tables:
         report['partitions'] = [r.asDict(recursive=True) for r in self.sql(f"""SELECT partition,count(*) files,
             sum(file_size_in_bytes) bytes,sum(record_count) rows FROM {self.map}.files
             GROUP BY partition ORDER BY partition""").collect()]
-        report['headers'] = one(f"""SELECT count_if(http.headers is null) missing,
-            count_if(size(http.headers)=0) empty, max(size(http.headers)) longest
-            FROM {t['nested']} WHERE eventtype='http_activity'""")
+        headers = "http.headers"
+        if self.rotating:
+            path, dtype = HTTP['headers']
+            headers = f"from_json(element_at(attributes,'{path}'),'{dtype}',map('mode','FAILFAST'))"
+        report['headers'] = one(f"""SELECT count_if(h is null) missing,
+            count_if(size(h)=0) empty, max(size(h)) longest FROM (
+              SELECT {headers} h FROM {t.get('nested',events)} WHERE eventtype='http_activity')""")
         report['enrichment'] = one(f"""SELECT count(*) rows,count(distinct eventid) ids
             FROM {t['enrichment']}""")
         report['inventory'] = one(f"SELECT count(*) rows,count(distinct sid) machines FROM {t['inventory']}")

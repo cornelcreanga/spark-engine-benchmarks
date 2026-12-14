@@ -8,6 +8,7 @@ or cluster credentials. Those belong in `config/resources/` and deployment/local
 - `ocsf-64m-sort.properties`: tiny 64 MiB smoke overlay.
 - `ocsf-1g-sort.properties`: 1 GiB comparison smoke.
 - `ocsf-10g-select.properties`: 10 GiB template-based MAP input for the local MAP/VARIANT SELECT prototype.
+- `ocsf-analytics-s.properties` targets 50 GiB of compressed MAP input in a separate `analytics_s_v1` namespace. See [running S](../../docs/local-analytics.md#run-the-s-profile).
 - `ocsf-analytics-v1.properties` targets 200 GiB in one hour with 14 event classes and 50 customer buckets.
 - `ocsf-analytics-1t.properties` uses the same fleet, buckets and sort order at 1 TiB in a separate table.
 - `ocsf-analytics-smoke.properties` fixes 640 sessions for the [local Q01–Q61 suite](../../docs/local-analytics.md).

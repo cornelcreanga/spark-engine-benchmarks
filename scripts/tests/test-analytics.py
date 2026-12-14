@@ -11,9 +11,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT/'scripts/benchmarks'
 sys.path.insert(0, str(SCRIPTS))
-from analytics_pages import PAGE_IDS, page_parameters, select_pages
+from analytics_pages import PAGE_IDS, central_bounds, page_parameters, select_pages
 from analytics_diagnostics import coverage, density_filters, page_geometry, physical_evidence, sweep_ranges, trace_summary
 from analytics_suites import SUITES, selection
+from analytics_scaled import reference_case
 from analytics_queries import Queries, cases, domain_lists, join_evidence, suite
 from analytics_reference import (Reference, above_mean_traffic, boolean_matches, check_estimates, fingerprint,
                                  machine_activity, network_neighbors, peak, running_traffic, time_peak)
@@ -357,16 +358,49 @@ class AnalyticsTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 estimate(*args)
 
+    def test_scale_controls(self):
+        for qid,case,expected in [
+                ('Q17','machine',('Q17','base')), ('Q32','base',('Q25','base')),
+                ('Q33','base',('Q24','base')), ('Q55','in-10000',('Q55','in-10')),
+                ('Q56','filtered',('Q56','filtered')), ('Q56','window',('Q56','base')),
+                ('Q57','negated',('Q57','base')), ('Q58','reverse',('Q58','base')),
+                ('Q58','destination',('Q58','destination')), ('Q61','except',('Q61','except'))]:
+            self.assertEqual(reference_case(qid,case),expected)
+
+    def test_rotation_retains_all_standard_cases(self):
+        q = Queries()
+        from contextlib import nullcontext
+        q.temporary_layout = lambda name,state: nullcontext(name)
+        q.workload = lambda queries,params,ref: (
+            (query['id'],layout,case) for query in queries
+            for layout,case,_,_ in cases(query, params, shared))
+        expected = list(q.workload(suite(ASSETS), case_parameters(), None))
+        actual = list(q.rotating_workload(suite(ASSETS),case_parameters(),None,{}))
+        self.assertCountEqual(expected, actual)
+        self.assertEqual(len(actual),116)
+        self.assertEqual([LAYOUTS.index(row[1]) for row in actual],
+                         sorted(LAYOUTS.index(row[1]) for row in actual))
+
+    def test_global_event_id_ranks_from_bounded_histogram(self):
+        for size in (2, 3, 10, 100):
+            prefixes = [('aaa', size//2), ('bbb', size-size//2)]
+            for hits in range(1, size):
+                ranks = central_bounds(prefixes[::-1], size, hits)
+                self.assertEqual([pos-1 + (0 if key=='aaa' else size//2) for key,pos in ranks],
+                                 [(size-hits)//2, (size-hits)//2 + hits])
+        with self.assertRaises(ValueError):
+            central_bounds([('aaa', 50)], 100, 1)
+
     def test_snapshot_or_contract_drift(self):
         app = Tables()
-        app.map = 'source'
+        app.map = 'bench.analytics_s_v1.events_map'
         app.c = None
         app.spark = SimpleNamespace(_jsparkSession=None, table=lambda t: SimpleNamespace(
             schema=SimpleNamespace(json=lambda: '{}')))
         app.lib = SimpleNamespace(dataset=SimpleNamespace(Generator=SimpleNamespace(
             inputFingerprint=lambda c: 'abc', verifyExistingInput=lambda *args: None)))
         app.current = lambda table: 5
-        tables = {k: dict(table='bench.events.'+n, snapshot=5, schema={}) for k,n in NAMES.items()}
+        tables = {k: dict(table='bench.analytics_s_v1.'+n, snapshot=5, schema={}) for k,n in NAMES.items()}
         tables['map'] = dict(table=app.map, snapshot=5, schema={})
         for key in LAYOUTS:
             tables[key]['inputSnapshot'] = 3
