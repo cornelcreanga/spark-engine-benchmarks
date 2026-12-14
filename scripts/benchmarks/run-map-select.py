@@ -34,7 +34,7 @@ class MapExperiment(shared.Experiment):
         self.manifest = dict(engine=args.engine, sparkVersion=self.spark.version,
                              icebergVersion=str(self.jvm.org.apache.iceberg.IcebergBuild.fullVersion()),
                              table=self.map, targetMapBytes=int(self.c.number('dataset.targetBytes')),
-                             warmups=1, repetitions=2, profiling=False,
+                             warmups=args.warmups, repetitions=args.repetitions, selectedQueries=args.query_ids, profiling=False,
                              sparkSettings={k:v for k,v in settings.items() if k.startswith(('spark.executor.', 'spark.driver.',
                                'spark.memory.', 'spark.comet.', 'spark.sql.iceberg.', 'spark.kubernetes.executor.request.',
                                'spark.kubernetes.executor.limit.')) or k in ['spark.sql.adaptive.enabled', 'spark.shuffle.manager',
@@ -42,7 +42,7 @@ class MapExperiment(shared.Experiment):
                              applicationJarSha256=hashlib.sha256(Path('/opt/spark/bench/spark-bench-jobs.jar').read_bytes()).hexdigest(),
                              queryRunnerSha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                              sink='JVM distributed count/hash, including sink CPU and row conversion in query timing',
-                             cache='One warm-up and two measured runs per query; no explicit DataFrame cache',
+                             cache=f'{args.warmups} warm-ups and {args.repetitions} measured runs per query; no explicit DataFrame cache',
                              validation='Repeated query fingerprints and cross-engine comparison; metadata row counts after sort; no extra full-table validation scan')
         self.save('manifest.json', self.manifest)
         self.c.store(self.jvm.java.io.File(str(self.root / 'effective.properties')).toPath())
@@ -95,10 +95,11 @@ class MapExperiment(shared.Experiment):
             self.save('prepared.json', dict(reused=True, snapshot=self.snapshot(self.map), stats=self.stats(self.map)))
             return
         before = self.stats(self.map)
-        self.sql(f"ALTER TABLE {self.map} WRITE ORDERED BY eventtype ASC NULLS FIRST,cid ASC NULLS FIRST,sid ASC NULLS FIRST")
+        order = self.c.eventSortOrder()
+        self.sql(f"ALTER TABLE {self.map} WRITE ORDERED BY {order}")
         outcome = {}
         def sort():
-            result = self.sql(f"CALL bench.system.rewrite_data_files(table=>'{self.map}',strategy=>'sort',sort_order=>'eventtype ASC NULLS FIRST,cid ASC NULLS FIRST,sid ASC NULLS FIRST',options=>map('rewrite-all','true','target-file-size-bytes','536870912','max-concurrent-file-group-rewrites','5','max-file-group-size-bytes','10737418240'))").collect()
+            result = self.sql(f"CALL bench.system.rewrite_data_files(table=>'{self.map}',strategy=>'sort',sort_order=>'{order}',options=>map('rewrite-all','true','target-file-size-bytes','536870912','max-concurrent-file-group-rewrites','5','max-file-group-size-bytes','10737418240'))").collect()
             outcome['procedure'] = [r.asDict() for r in result]
         self.measured('sort-map', sort)
         after = self.stats(self.map)
@@ -200,6 +201,30 @@ class MapExperiment(shared.Experiment):
             return result
         raise RuntimeError('Unable to select two real scalar MAP keys')
 
+    def probe_regex(self):
+        if self.args.engine!='comet':raise RuntimeError('Native regex probe requires Comet')
+        # Keep the synthetic input native so RangeExec does not force the
+        # partial aggregate (and its regex expressions) back to the JVM.
+        self.spark.conf.set('spark.comet.exec.range.enabled','true')
+        rules=self.check_regex_fixtures()
+        rules=[*rules,self.powershell_hunt]
+        subjects=[];expressions=[]
+        for i,rule in enumerate(rules):
+            subject=f"CASE WHEN id % 2 = 0 THEN {literal(rule['positive'])} ELSE {literal(rule['negative'])} END"
+            subjects.append(subject+f' AS subject_{i}')
+            expressions.append(f"sum(CASE WHEN subject_{i} RLIKE {literal(rule['pattern'])} THEN 1 ELSE 0 END) AS rule_{i}")
+        # Materialize fixtures so Catalyst cannot fold RLIKE over the two
+        # literal CASE branches into a boolean CASE before Comet sees it.
+        uri=self.args.results_uri.rstrip('/')+'/regex-probe-input'
+        self.sql('SELECT '+','.join(subjects)+' FROM range(0,100,1,2)').write.mode('errorifexists').parquet(uri)
+        self.spark.read.parquet(uri).createOrReplaceTempView('regex_probe_input')
+        text='SELECT '+','.join(expressions)+' FROM regex_probe_input'
+        frame=self.sql(text)
+        values=list(frame.collect()[0])
+        if values!=[50]*len(rules):raise RuntimeError('Native regex fixtures differ from expected matches')
+        self.audit_native_regex(frame,'regex-probe')
+        self.save('regex-probe.json',dict(patterns=len(rules),expectedMatchesPerPattern=50,actualMatches=values))
+
     def queries(self):
         snapshot = self.snapshot(self.map)
         tag = self.sql(f"SELECT snapshot_id FROM {self.map}.refs WHERE name='select_sorted'").collect()
@@ -207,38 +232,51 @@ class MapExperiment(shared.Experiment):
             raise RuntimeError('Prepare and retain the sorted input before queries')
         state = dict(table=self.map, snapshot=snapshot, stats=self.stats(self.map), schema=json.loads(self.spark.table(self.map).schema.json()))
         self.save('table-state.json', state)
-        rules = json.loads(Path('/opt/spark/bench/sql/regex-rules.json').read_text())
-        for rule in rules:
-            observed = self.sql(f"SELECT {literal(rule['positive'])} RLIKE {literal(rule['pattern'])}, {literal(rule['negative'])} RLIKE {literal(rule['pattern'])}").first()
-            if tuple(observed) != (True,False):
-                raise RuntimeError('Regex compatibility fixture failed: ' + rule['id'])
+        templates = json.loads(Path("/opt/spark/bench/sql/queries.json").read_text())
+        ids = self.args.query_ids.split(',') if self.args.query_ids else None
+        if ids and (len(set(ids)) != len(ids) or set(ids)-{q['id'] for q in templates}):
+            raise ValueError('Unknown or duplicate query ID')
+        selected = [q for q in templates if ids is None or q['id'] in ids]
+        zero_only = ids == ['Q15']
+        if ids and not self.args.reference_run and not (zero_only and self.args.engine == 'oss'):
+            raise RuntimeError('Query selection requires a reference, except a fresh OSS Q15 calibration')
+        rules = [] if zero_only else (json.loads((Path(self.args.reference_run)/'regex-rules.json').read_text()) if ids==['Q06'] and self.args.reference_run else self.check_regex_fixtures())
+        self.save("query-suite.json", templates)
         reference = Path(self.args.reference_run) if self.args.reference_run else None
         if reference:
+            shared.validate_reference_suite(reference, templates, ['map'], ids)
             old = json.loads((reference/'table-state.json').read_text())
             if old['snapshot'] != snapshot or old['table'] != self.map:
                 raise RuntimeError('Reference belongs to another table/snapshot')
             if json.loads((reference/'status.json').read_text()).get('status') != 'success':
                 raise RuntimeError('Reference run is incomplete')
             expected = {r['query']:r['fingerprint'] for r in json.loads((reference/'query-validation.json').read_text())}
-            keys = json.loads((reference/'key-selection.json').read_text())
+            keys = {} if zero_only else json.loads((reference/'key-selection.json').read_text())
         else:
-            keys = self.choose_keys()
+            keys = {} if zero_only else self.choose_keys()
             expected = {}
         self.save('key-selection.json', keys)
         self.save('regex-rules.json', rules)
-        params = {} if reference else self.parameters({'shredded':keys['common'],'residual':keys['lessCommon']},False)
+        self.late_filter = {} if zero_only else (json.loads((reference / "late-filter-selection.json").read_text()) if reference else self.choose_late_filter())
+        self.save("late-filter-selection.json", self.late_filter)
+        self.zero_match = json.loads((reference / 'zero-match-selection.json').read_text()) if reference else self.choose_zero_match()
+        self.save('zero-match-selection.json', self.zero_match)
+        self.powershell_selection = {} if zero_only else (json.loads((reference / "powershell-hunt-selection.json").read_text()) if reference else self.powershell_population())
+        self.save("powershell-hunt-selection.json", self.powershell_selection)
+        params = {} if reference else (dict(zero_match_predicate=self.zero_match['predicate']) if zero_only else self.parameters({'shredded':keys['common'],'residual':keys['lessCommon']},False))
         if not reference:
             params['table'] = self.map + ' VERSION AS OF ' + str(snapshot)
             schema = self.spark.table(self.map).schema
+            params['attribute_payload'] = 'to_json(map_from_entries(array_sort(map_entries(attributes))))'
             params['wide_fields'] = ','.join('to_json(map_from_entries(array_sort(map_entries(attributes)))) AS attributes' if f.name=='attributes' else ident(f.name) for f in schema.fields)
-        templates = json.loads(Path('/opt/spark/bench/sql/queries.json').read_text())
         validations,summary = [],[]
-        for query in templates:
-            text = (reference/(query['id']+'-map.sql')).read_text().rstrip().rstrip(';') if reference else query['sql'].format(**params)
+        for query in selected:
+            text = (reference/(query['id']+'-map.sql')).read_text().rstrip().rstrip(';') if reference else shared.render_query_sql(query, params)
             (self.root/(query['id']+'-map.sql')).write_text(text+';\n')
             fingerprint = None
             times = []
-            for rep in range(3):
+            for index in range(self.args.warmups+self.args.repetitions):
+                rep=0 if index<self.args.warmups else index-self.args.warmups+1
                 observed = {}
                 def action():
                     frame = self.sql(text)
@@ -250,21 +288,23 @@ class MapExperiment(shared.Experiment):
                 plan = observed['frame']._jdf.queryExecution().executedPlan().toString()
                 (self.root/(label+'.plan.txt')).write_text(plan)
                 self.save(label+'-coverage.json',dict(engine=self.args.engine, nativePlanMarkers=sorted(set(re.findall(r'Comet[A-Za-z0-9_]+',plan))), note='Saved AQE plan; verify final native execution with event-log summary'))
+                if self.args.engine=='comet' and query['feature'] in ['regex','selective-powershell-regex']:
+                    self.audit_native_regex(observed['frame'],label)
                 self.save(label+'-output.json',output)
+                shared.check_late_filter_output(query['feature'], output, self.late_filter)
+                shared.check_powershell_hunt(query['feature'], output, self.powershell_selection)
+                if query['feature'] == 'selective-powershell-regex':self.save('powershell-hunt-selection.json', self.powershell_selection)
                 if fingerprint is not None and output['fingerprint'] != fingerprint:
                     raise RuntimeError('Query changed across repetitions: '+label)
                 fingerprint = output['fingerprint']
-                if query['id'] in ['Q09','Q10']:
-                    key = keys['common' if query['id']=='Q09' else 'lessCommon']
-                    if output['samples'] != ['['+str(key['expectedMatches'])+']']:
-                        raise RuntimeError('MAP key match-count check failed: '+label)
+                if query['feature'] == 'attribute-lookup':
+                    shared.check_attribute_counts(output['samples'], keys['common'], keys['lessCommon'])
             if reference and fingerprint != expected[query['id']]:
                 raise RuntimeError('Engine differs from reference for '+query['id'])
             validations.append(dict(query=query['id'], table='map', fingerprint=fingerprint))
             records = [json.loads(line) for line in self.records.read_text().splitlines()]
             times = [r['wallSeconds'] for r in records if r.get('query')==query['id'] and not r.get('warmup')]
-            name = {'Q09':'common-map-key-search','Q10':'less-common-map-key-search'}.get(query['id'],query['name'])
-            summary.append(dict(query=query['id'], name=name, seconds=times, medianSeconds=statistics.median(times)))
+            summary.append(dict(query=query['id'], name=query['name'], feature=query['feature'], description=query['description'], featureDescription=query['featureDescription'], seconds=times, medianSeconds=statistics.median(times)))
             self.save('query-validation.json', validations)
             self.save('summary.json', summary)
         if self.snapshot(self.map) != snapshot:
@@ -276,17 +316,21 @@ def main():
     p.add_argument('--properties',required=True)
     p.add_argument('--output',required=True)
     p.add_argument('--results-uri',required=True)
-    p.add_argument('--phase',choices=['prepare','queries','all','retain-sorted'],default='all')
+    p.add_argument('--phase',choices=['prepare','queries','all','retain-sorted','regex-probe'],default='all')
     p.add_argument('--expected-snapshot',type=int)
     p.add_argument('--drop-smoke',action='store_true')
     p.add_argument('--engine',choices=['oss','comet'],default='oss')
     p.add_argument('--reference-run')
+    p.add_argument('--query-ids')
+    p.add_argument('--warmups',type=int,choices=[0,1],default=1)
+    p.add_argument('--repetitions',type=int,choices=range(1,11),default=2)
     args=p.parse_args()
     e=MapExperiment(args)
     try:
         if args.phase in ['prepare','all']:e.prepare()
         if args.phase in ['queries','all']:e.queries()
         if args.phase == 'retain-sorted':e.retain_sorted()
+        if args.phase == 'regex-probe':e.probe_regex()
         e.save('status.json',dict(status='success'))
     except BaseException as error:
         e.save('status.json',dict(status='failed',error=str(error)))

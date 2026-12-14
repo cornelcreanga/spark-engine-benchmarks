@@ -29,6 +29,94 @@ def attr_expr(key, variant=False, sql_type="string"):
     return value if sql_type == "string" else f"try_cast({value} AS {sql_type})"
 
 
+def validate_reference_suite(reference, templates, kinds, selected_ids=None):
+    """Reject references from a different suite before running timed queries."""
+    ids = {q['id'] for q in templates}
+    if selected_ids is not None and (not selected_ids or set(selected_ids) - ids or len(set(selected_ids)) != len(selected_ids)):
+        raise ValueError('Unknown or duplicate query ID')
+    selected = [q for q in templates if selected_ids is None or q['id'] in selected_ids]
+    required = {(q['id'], kind) for q in selected for kind in kinds}
+    rows = json.loads((reference / 'query-validation.json').read_text())
+    actual = [(r['query'], r['table']) for r in rows]
+    if len(actual) != len(set(actual)) or not required.issubset(actual) or (selected_ids is None and set(actual) != required):
+        raise RuntimeError('Reference belongs to a different query suite; create a new OSS reference run')
+    if any(not (reference / f'{query}-{kind}.sql').is_file() for query,kind in required):
+        raise RuntimeError('Reference is missing SQL for the current query suite')
+    if not (reference / 'query-suite.json').is_file() or json.loads((reference / 'query-suite.json').read_text()) != templates:
+        raise RuntimeError('Reference belongs to a different query suite definition')
+    features = {q['feature'] for q in selected}
+    if 'selective-powershell-regex' in features and not (reference / 'powershell-hunt-selection.json').is_file():
+        raise RuntimeError('Reference is missing the PowerShell hunt selection')
+    if features.intersection({'selective-filter-count','late-payload-materialization'}) and not (reference / 'late-filter-selection.json').is_file():
+        raise RuntimeError('Reference is missing the shared late-filter selection')
+    if 'zero-match-late-payload-materialization' in features and not (reference / 'zero-match-selection.json').is_file():
+        raise RuntimeError('Reference is missing the zero-match selection')
+
+
+def render_query_sql(query, params):
+    description = ' '.join(query['description'].split())
+    feature = ' '.join(query['featureDescription'].split())
+    return f"-- {query['id']}: {description}\n-- Feature: {feature}\n" + query['sql'].format(**params)
+
+
+def check_attribute_counts(samples, primary, secondary):
+    expected = [primary['expectedMatches'], secondary['expectedMatches']]
+    if len(samples) != 1 or json.loads(samples[0]) != expected:
+        raise RuntimeError('Attribute lookup disagrees with independently selected match counts')
+
+
+def check_late_filter_output(feature, output, selection):
+    if feature == 'zero-match-late-payload-materialization':
+        if list(map(str, output['fingerprint'])) != ['0','0','0'] or output.get('samples'):
+            raise RuntimeError('Zero-match payload query returned rows or a nonempty fingerprint')
+        return
+    expected = int(selection['expectedMatches'])
+    if feature == 'selective-filter-count' and (len(output['samples']) != 1 or json.loads(output['samples'][0]) != [expected]):
+        raise RuntimeError('Filtered COUNT disagrees with independently selected match count')
+    if feature == 'late-payload-materialization' and int(output['fingerprint'][0]) != expected:
+        raise RuntimeError('Materialized payload row count differs from filtered COUNT')
+
+
+ZERO_MATCH_PROBES = (
+    '80000000-0000-4000-8000-000000000000',
+    '40000000-0000-4000-8000-000000000000',
+    'c0000000-0000-4000-8000-000000000000',
+)
+
+
+def select_zero_match_probe(counts, bounds):
+    """Reject existing and trivially file-prunable probes; never assume absence."""
+    for candidate, matches in counts:
+        if int(matches) != 0:
+            continue
+        possible = sum(lower is None or upper is None or lower <= candidate <= upper for lower,upper in bounds)
+        if not possible:
+            continue
+        return dict(eventid=candidate, predicate='eventid='+literal(candidate), expectedMatches=0,
+                    candidateDataFiles=possible, dataFiles=len(bounds),
+                    filesWithUnknownBounds=sum(lower is None or upper is None for lower,upper in bounds),
+                    selectionMethod='Untimed scalar COUNT verifies absence; at least one file survives conservative event-ID bounds.',
+                    note='File-bound overlap does not guarantee row-group/page reads; Bloom filters, dictionaries and other pruning may still reject all rows.')
+    raise RuntimeError('No verified-absent event ID survives file bounds; zero-match calibration failed')
+
+
+def powershell_scope(process_name):
+    return ("eventtype='process_activity' AND activity_id=1 AND " + process_name
+            + " IN ('powershell.exe','powershell','pwsh.exe','pwsh')")
+
+
+def check_powershell_hunt(feature, output, selection):
+    if feature != 'selective-powershell-regex':
+        return
+    matches = int(output['fingerprint'][0])
+    eligible = int(selection['eligibleRows'])
+    if matches > eligible or (eligible and matches / eligible > selection['maxMatchFraction']):
+        raise RuntimeError('PowerShell hunt is not rare for this input; inspect the rule and dataset')
+    selection['matches'] = matches
+    selection['actualMatchFraction'] = matches / eligible if eligible else 0
+    selection['positiveMatchesPresent'] = matches > 0
+
+
 class Experiment:
     def __init__(self, args):
         from pyspark.sql import SparkSession
@@ -147,8 +235,8 @@ class Experiment:
                 raise RuntimeError("Incomplete Variant conversion; preserve it and choose a fresh table")
         else:
             ddl = ','.join(f"{ident(f.name)} {'VARIANT' if f.name == 'attributes' else f.dataType.simpleString()}{'' if f.nullable else ' NOT NULL'}" for f in source.fields)
-            buckets = self.c.integer("dataset.buckets")
-            self.sql(f"CREATE TABLE {self.variant} ({ddl}) USING iceberg PARTITIONED BY (hours(eventtime),bucket({buckets},cid),bucket({buckets},eventtype)) TBLPROPERTIES ('format-version'='3','write.parquet.compression-codec'='zstd','write.parquet.shred-variants'='true','benchmark.variant.encoding'='ocsf-native-v1','write.target-file-size-bytes'='10485760','write.distribution-mode'='none','write.metadata.metrics.default'='full','gc.enabled'='false','benchmark.source.snapshot'='{baseline}')")
+            partition = self.jvm.dev.sparkbench.dataset.Generator.partitioning(self.c)
+            self.sql(f"CREATE TABLE {self.variant} ({ddl}) USING iceberg PARTITIONED BY ({partition}) TBLPROPERTIES ('format-version'='3','write.parquet.compression-codec'='zstd','write.parquet.shred-variants'='true','benchmark.variant.encoding'='ocsf-native-v1','write.target-file-size-bytes'='10485760','write.distribution-mode'='none','write.metadata.metrics.default'='full','gc.enabled'='false','benchmark.source.snapshot'='{baseline}')")
             from pyspark.sql import Observation, functions as F
             observation = Observation("source_values")
             data = self.sql(f"SELECT *,_partition AS __partition FROM {self.map} VERSION AS OF {baseline}")
@@ -189,9 +277,10 @@ class Experiment:
             if self.sql(f"SELECT 1 FROM {table}.refs WHERE name='select_sorted'").count():
                 continue
             before = self.stats(table)
-            self.sql(f"ALTER TABLE {table} WRITE ORDERED BY eventtype ASC NULLS FIRST,cid ASC NULLS FIRST,sid ASC NULLS FIRST")
+            order = self.c.eventSortOrder()
+            self.sql(f"ALTER TABLE {table} WRITE ORDERED BY {order}")
             self.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('write.target-file-size-bytes'='536870912')")
-            statement = f"CALL bench.system.rewrite_data_files(table=>'{table}',strategy=>'sort',sort_order=>'eventtype ASC NULLS FIRST,cid ASC NULLS FIRST,sid ASC NULLS FIRST',options=>map('rewrite-all','true','target-file-size-bytes','536870912','max-concurrent-file-group-rewrites','5'))"
+            statement = f"CALL bench.system.rewrite_data_files(table=>'{table}',strategy=>'sort',sort_order=>'{order}',options=>map('rewrite-all','true','target-file-size-bytes','536870912','max-concurrent-file-group-rewrites','5'))"
             (self.root / ("sort-" + kind + ".sql")).write_text(statement + ";\n")
             result = self.measured("sort-" + kind, lambda: [r.asDict() for r in self.sql(statement).collect()])
             for row in result:
@@ -241,6 +330,110 @@ class Experiment:
                 return result
         raise RuntimeError("No strictly shredded/residual key pair found. Do not mislabel mixed file layouts; inspect footers or use a dedicated inference fixture.")
 
+    def audit_native_regex(self, frame, label):
+        """Inspect expression protobuf field types outside timing; never dump credentials."""
+        seen=set(); plans=[frame._jdf.queryExecution().executedPlan()]; evidence=[]; operator_classes=[]; protobuf_fields=set()
+        def expression_counts(message):
+            native=jvm=0
+            entries=message.getAllFields().entrySet().iterator()
+            while entries.hasNext():
+                entry=entries.next();field=entry.getKey();value=entry.getValue()
+                protobuf_fields.add(str(field.getFullName()))
+                if field.getName()=='rlike':native+=1
+                if field.getName()=='jvm_scalar_udf':jvm+=1
+                if str(field.getJavaType())=='MESSAGE':
+                    values=value.iterator() if field.isRepeated() else None
+                    children=[]
+                    if values is not None:
+                        while values.hasNext():children.append(values.next())
+                    else:children=[value]
+                    for child in children:
+                        a,b=expression_counts(child);native+=a;jvm+=b
+            return native,jvm
+        while plans:
+            plan=plans.pop();identity=int(self.jvm.java.lang.System.identityHashCode(plan))
+            if identity in seen:continue
+            seen.add(identity);name=str(plan.getClass().getName())
+            operator_classes.append(name)
+            if name.endswith('AdaptiveSparkPlanExec'):plans.append(plan.executedPlan())
+            if name.endswith('QueryStageExec'):plans.append(plan.plan())
+            iterator=plan.children().iterator()
+            while iterator.hasNext():plans.append(iterator.next())
+            if name.startswith('org.apache.spark.sql.comet.'):
+                try:
+                    native,jvm=expression_counts(plan.nativeOp())
+                    if native or jvm:evidence.append(dict(operator=name,nativeRLikeNodes=native,jvmScalarUdfNodes=jvm))
+                except Exception as error:
+                    # Some Comet scan wrappers expose no expression protobuf.
+                    if 'Project' in name or 'Filter' in name or 'Aggregate' in name:raise RuntimeError('Cannot audit native regex operator '+name) from error
+        result=dict(operators=evidence,nativeRLikeNodes=sum(x['nativeRLikeNodes'] for x in evidence),
+                    jvmScalarUdfNodes=sum(x['jvmScalarUdfNodes'] for x in evidence),
+                    visitedOperatorClasses=sorted(set(operator_classes)),protobufFieldTypes=sorted(protobuf_fields),
+                    note='Counts may repeat across nested native operators; presence plus executed scan metrics is the coverage evidence')
+        self.save(label+'-native-regex.json',result)
+        if not result['nativeRLikeNodes'] or result['jvmScalarUdfNodes']:
+            raise RuntimeError('Requested native regex coverage not established: '+label)
+
+    def check_regex_fixtures(self):
+        folder = pathlib.Path('/opt/spark/bench/sql')
+        rules = json.loads((folder / 'regex-rules.json').read_text())
+        self.powershell_hunt = json.loads((folder / 'powershell-hunt.json').read_text())
+        for rule in [*rules, self.powershell_hunt]:
+            positive = self.sql(f"SELECT {literal(rule['positive'])} RLIKE {literal(rule['pattern'])}").first()[0]
+            negatives = [rule['negative'], *rule.get('negatives', [])]
+            checks = ','.join(f"{literal(text)} RLIKE {literal(rule['pattern'])}" for text in negatives)
+            if positive is not True or any(self.sql('SELECT ' + checks).first()):
+                raise RuntimeError('Regex compatibility fixture failed: ' + rule['name'])
+        for filename, value in [('regex-rules.json', rules), ('powershell-hunt.json', self.powershell_hunt)]:
+            if self.args.reference_run:
+                previous = pathlib.Path(self.args.reference_run) / filename
+                if not previous.is_file() or json.loads(previous.read_text()) != value:
+                    raise RuntimeError('Reference belongs to a different regex catalogue: ' + filename)
+            self.save(filename, value)
+        return rules
+
+    def powershell_population(self):
+        columns = set(self.spark.table(self.map).schema.fieldNames())
+        name = ident('process__file__name') if 'process__file__name' in columns else attr_expr('process.file.name')
+        eligible = int(self.sql(f'SELECT count(*) FROM {self.map} WHERE ' + powershell_scope(name)).first()[0])
+        return dict(eligibleRows=eligible, maxMatchFraction=self.powershell_hunt['maxMatchFraction'],
+                    note='Zero matches are allowed for benign input; positive fixtures are checked separately')
+
+    def choose_late_filter(self):
+        # Use promoted scalar columns outside the eventtype/cid/sid sort keys.
+        fields = {f.name:f.dataType.typeName() for f in self.spark.table(self.map).schema.fields}
+        if any(fields.get(name) not in ['long','integer','short','byte'] for name in ['activity_id','severity_id']):
+            raise RuntimeError('Late-filter workloads require promoted integral activity_id and severity_id')
+        total = int(self.stats(self.map)['rows'])
+        target = max(1, round(total * 0.005))
+        row = self.sql(f"SELECT activity_id,severity_id,count(*) AS matches FROM {self.map} WHERE activity_id IS NOT NULL AND severity_id IS NOT NULL GROUP BY activity_id,severity_id ORDER BY abs(matches-{target}),activity_id,severity_id LIMIT 1").first()
+        if row is None or not 0 < int(row[2]) < total:
+            raise RuntimeError('No selective non-null activity/severity predicate found')
+        return dict(predicate=f'activity_id={int(row[0])} AND severity_id={int(row[1])}',
+                    expectedMatches=int(row[2]), totalRows=total, targetSelectivity=0.005,
+                    actualSelectivity=int(row[2])/total,
+                    note='Chosen by an untimed narrow-column aggregation; file/page pruning is still possible')
+
+    def choose_zero_match(self):
+        fields = {f.name:f.dataType.typeName() for f in self.spark.table(self.map).schema.fields}
+        if fields.get('eventid') != 'string':
+            raise RuntimeError('Zero-match workload requires the promoted STRING eventid')
+        snapshot = self.snapshot(self.map)
+        projected = ','.join('count(CASE WHEN eventid='+literal(probe)+' THEN 1 END)' for probe in ZERO_MATCH_PROBES)
+        counts = self.sql(f'SELECT {projected} FROM {self.map} VERSION AS OF {snapshot}').first()
+        table = self.jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(self.spark._jsparkSession,self.map)
+        field_id = int(table.schema().findField('eventid').fieldId())
+        files = self.sql(f'SELECT lower_bounds,upper_bounds FROM {self.map}.files VERSION AS OF {snapshot} WHERE content=0').collect()
+        def decode(values):
+            raw = values.get(field_id) if values else None
+            return bytes(raw).decode('utf-8') if raw is not None else None
+        bounds = [(decode(row[0]),decode(row[1])) for row in files]
+        result = select_zero_match_probe(zip(ZERO_MATCH_PROBES,counts),bounds)
+        result.update(snapshot=snapshot,eventidFieldId=field_id)
+        if self.snapshot(self.map) != snapshot:
+            raise RuntimeError('Input changed during zero-match calibration')
+        return result
+
     def parameters(self, keys, variant):
         heavy = self.sql(f"SELECT cid,sid,count(*) n FROM {self.map} GROUP BY cid,sid ORDER BY n DESC,cid,sid LIMIT 1").first()
         schema = self.spark.table(self.map).schema
@@ -257,8 +450,16 @@ class Experiment:
                       start=literal(start), end=literal(end), process_name=field("process.file.name"),
                       process_pid=field("process.pid"), actor_pid=field("actor.process.pid"), dns_name=field("query.hostname"),
                       dst_ip=field("dst_endpoint.ip"), dst_port=field("dst_endpoint.port"), command=command,
-                      regex_one=literal(rules[0]),
                       regex_counts=','.join(f"sum(CASE WHEN {command} RLIKE {literal(r)} THEN 1 ELSE 0 END) AS rule_{i}" for i,r in enumerate(rules)),
+                      powershell_scope=powershell_scope(field("process.file.name")),
+                      powershell_hunt_regex=literal(self.powershell_hunt["pattern"]),
+                      powershell_command=field("process.cmd_line"),
+                      attribute_generator='variant_explode(e.attributes)' if variant else 'explode(e.attributes)',
+                      expanded_scope=' OR '.join('('+scope+')' for scope in sorted({keys[label]['scope'] for label in ['shredded','residual']})),
+                      expanded_keys=','.join(literal(key) for key in sorted({keys[label]['key'] for label in ['shredded','residual']})),
+                      late_predicate=self.late_filter["predicate"],
+                      zero_match_predicate=self.zero_match["predicate"],
+                      attribute_payload="ocsf_variant_digest(to_json(attributes))" if variant else "ocsf_typed_map_digest(eventtype,attributes)",
                       wide_fields=','.join(("ocsf_variant_digest(to_json(attributes)) AS attributes" if variant else "ocsf_typed_map_digest(eventtype,attributes) AS attributes") if c == 'attributes' else ident(c) for c in schema.fieldNames()))
         for label in ["shredded", "residual"]:
             params[label + "_scope"] = keys[label]["scope"]
@@ -281,18 +482,16 @@ class Experiment:
             tagged = self.sql(f"SELECT snapshot_id FROM {table}.refs WHERE name='select_sorted'").first()[0]
             if initial_snapshots[table] != tagged:
                 raise RuntimeError("Current input differs from retained sorted snapshot")
-        rules = json.loads(pathlib.Path("/opt/spark/bench/sql/regex-rules.json").read_text())
-        for rule in rules:
-            observed = self.sql(f"SELECT {literal(rule['positive'])} RLIKE {literal(rule['pattern'])}, {literal(rule['negative'])} RLIKE {literal(rule['pattern'])}").first()
-            if tuple(observed) != (True, False):
-                raise RuntimeError("Regex fixture failed: " + rule['id'])
-        self.save("regex-rules.json", rules)
+        rules = self.check_regex_fixtures()
         self.save("table-state.json", {kind: dict(stats=self.stats(table), schema=json.loads(self.spark.table(table).schema.json()),
                                                  snapshot=self.snapshot(table), sortOrderIds=[r[0] for r in self.sql(f"SELECT DISTINCT sort_order_id FROM {table}.files").collect()])
                                       for kind, table in [('map',self.map),('variant',self.variant)]})
         self.save("variant-type-examples.json", [r.asDict() for r in self.sql(f"SELECT eventtype,schema_of_variant(attributes) AS schema FROM {self.variant} LIMIT 5").collect()])
+        templates = json.loads(pathlib.Path("/opt/spark/bench/sql/queries.json").read_text())
+        self.save("query-suite.json", templates)
         reference = pathlib.Path(self.args.reference_run) if self.args.reference_run else None
         if reference:
+            validate_reference_suite(reference, templates, ["map", "variant"])
             old = json.loads((reference / "table-state.json").read_text())
             for kind, table in [('map',self.map),('variant',self.variant)]:
                 if old[kind]['snapshot'] != initial_snapshots[table]:
@@ -306,13 +505,18 @@ class Experiment:
         else:
             self.footers(self.map, "map")
             keys = self.find_keys(self.footers())
-        templates = json.loads(pathlib.Path("/opt/spark/bench/sql/queries.json").read_text())
+        self.late_filter = json.loads((reference / "late-filter-selection.json").read_text()) if reference else self.choose_late_filter()
+        self.save("late-filter-selection.json", self.late_filter)
+        self.zero_match = json.loads((reference / "zero-match-selection.json").read_text()) if reference else self.choose_zero_match()
+        self.save('zero-match-selection.json', self.zero_match)
+        self.powershell_selection = json.loads((reference / "powershell-hunt-selection.json").read_text()) if reference else self.powershell_population()
+        self.save("powershell-hunt-selection.json", self.powershell_selection)
         summary = []
         params = {} if reference else {False: self.parameters(keys, False), True: self.parameters(keys, True)}
         for query in templates:
             fingerprints = {}
             for kind, variant in [("map", False), ("variant", True)]:
-                text = (reference / f"{query['id']}-{kind}.sql").read_text().rstrip().rstrip(';') if reference else query["sql"].format(**params[variant])
+                text = (reference / f"{query['id']}-{kind}.sql").read_text().rstrip().rstrip(';') if reference else render_query_sql(query, params[variant])
                 (self.root / f"{query['id']}-{kind}.sql").write_text(text + ";\n")
                 for rep in range(3):
                     result = {}
@@ -326,11 +530,11 @@ class Experiment:
                     (self.root / f"{label}.plan.txt").write_text(plan)
                     self.save(label + "-coverage.json", dict(engine=self.args.engine, nativePlanMarkers=sorted(set(re.findall(r"Comet[A-Za-z0-9_]+",plan))),
                                                               note="Markers in saved executed plan; AQE plans can include initial and final sections."))
-                    if query['id'] in ['Q09', 'Q10']:
-                        key = keys['shredded' if query['id'] == 'Q09' else 'residual']
-                        expected = "[" + str(key['expectedMatches']) + "]"
-                        if result['fingerprint']['samples'] != [expected]:
-                            raise RuntimeError("Key search disagrees with independently selected match count: " + label)
+                    if query['feature'] == 'attribute-lookup':
+                        check_attribute_counts(result['fingerprint']['samples'], keys['shredded'], keys['residual'])
+                    check_late_filter_output(query['feature'], result['fingerprint'], self.late_filter)
+                    check_powershell_hunt(query['feature'], result['fingerprint'], self.powershell_selection)
+                    if query['feature'] == 'selective-powershell-regex':self.save('powershell-hunt-selection.json', self.powershell_selection)
                     previous = fingerprints.get(kind)
                     if previous is not None and previous != result["fingerprint"]["fingerprint"]:
                         raise RuntimeError("Non-deterministic query output " + label)
@@ -347,7 +551,8 @@ class Experiment:
         records = [json.loads(line) for line in self.records.read_text().splitlines()]
         timings = []
         for query in templates:
-            row = dict(query=query['id'], name=query['name'])
+            row = {key:query[key] for key in ['id','name','feature','description','featureDescription']}
+            row['query'] = row.pop('id')
             for kind in ['map','variant']:
                 values = [r['wallSeconds'] for r in records if r.get('query') == query['id'] and r.get('table') == kind and not r.get('warmup')]
                 row[kind] = dict(seconds=values, medianSeconds=statistics.median(values))

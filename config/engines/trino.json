@@ -1,0 +1,25 @@
+{
+  "version": "484",
+  "icebergVersion": "1.12.0",
+  "javaMajor": 25,
+  "image": "trinodb/trino@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1",
+  "server": {
+    "http-server.http.port": "8080",
+    "regex-library": "RE2J",
+    "exchange.compression-codec": "ZSTD",
+    "optimizer.optimize-metadata-queries": "false",
+    "retry-policy": "NONE"
+  },
+  "catalog": {
+    "connector.name": "iceberg",
+    "iceberg.catalog.type": "rest",
+    "iceberg.security": "read_only",
+    "fs.gcs.enabled": "true",
+    "gcs.auth-type": "APPLICATION_DEFAULT",
+    "fs.cache.enabled": "false",
+    "iceberg.metadata-cache.enabled": "false",
+    "iceberg.rest-catalog.case-insensitive-name-matching": "false",
+    "iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl": "0s",
+    "iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled": "false"
+  }
+}

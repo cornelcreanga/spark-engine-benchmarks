@@ -65,18 +65,23 @@ def audit(events):
             for child in node.get('children', []): walk(child)
         walk(execution['plan'])
         counts = Counter(n['name'] for n in nodes)
-        native_rows = []
+        native_rows, native_bytes, native_splits = [], [], []
         for node in nodes:
             if node['name'] == 'CometIcebergNativeScan':
                 for metric in node['metrics']:
                     if metric['name'] == 'number of output rows' and metric['rawValue'] is not None:
                         native_rows.append(int(metric['rawValue']))
+                    if metric['name'] == 'number of bytes scanned' and metric['rawValue'] is not None:
+                        native_bytes.append(int(metric['rawValue']))
+                    if metric['name'] == 'number of file splits processed' and metric['rawValue'] is not None:
+                        native_splits.append(int(metric['rawValue']))
         results.append(dict(executionId=execution_id, label=label, query=match[1], table=match[2],
             warmup=match[3]=='warmup', ended=execution['ended'], error=execution.get('error'),
             adaptiveUpdated=execution['adaptiveUpdated'],
             finalAdaptivePlan='== Final Plan ==' in execution['description'],
             operators=dict(counts), nativeScanOutputRows=native_rows,
-            nativeScanExecuted=any(value>0 for value in native_rows), nodes=nodes,
+            nativeScanReadBytes=native_bytes, nativeScanProcessedSplits=native_splits,
+            nativeScanExecuted=any(value>0 for value in native_rows+native_bytes+native_splits), nodes=nodes,
             actualPlan=execution['description']))
     return results
 

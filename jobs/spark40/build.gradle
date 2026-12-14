@@ -67,3 +67,25 @@ tasks.register('verifyOcsfVariant', JavaExec) {
             '--add-opens=java.base/java.nio=ALL-UNNAMED'
 }
 rootProject.tasks.named('verifyIntegration') { dependsOn ':jobs-spark40:verifyOcsfVariant' }
+
+// Test-only RE2/J validation; benchmark applications retain each engine's SQL regex implementation.
+dependencies { testImplementation 'com.google.re2j:re2j:1.8' }
+tasks.register('verifyRegexRules', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sparkbench.jobs.RegexRulesSelfTest'
+    workingDir = rootDir
+    maxHeapSize = '256m'
+}
+rootProject.tasks.named('verifyUnit') { dependsOn ':jobs-spark40:verifyRegexRules' }
+
+tasks.register('verifySelectProposals', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sparkbench.jobs.SelectProposalsSelfTest'
+    workingDir = rootDir
+    maxHeapSize = '2g'
+    jvmArgs '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
+            '--add-opens=java.base/java.nio=ALL-UNNAMED'
+}
+rootProject.tasks.named('verifyIntegration') { dependsOn ':jobs-spark40:verifySelectProposals' }

@@ -91,7 +91,7 @@ class Gke:
         write(STATE/'runtime-base.json',dict(application=dict(uri=uri,sha256=digest),files=files,
                                            artifacts=dict(oss=artifacts[:3],comet=artifacts)))
         spark='apache/spark@sha256:847f91f8bb2f28d632064dfe632d423020f8fd60b27c7704c0e5bf5b0c6432c7'
-        init='python:3.11-slim@sha256:807598ca5fc229ee3c3df79960185d05138befcd43ebc337d0a0ac3d19612285'
+        init='python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34'
         catalog='apache/iceberg-rest-fixture@sha256:f7d679d30ac9c640bdeb2c015dff533cd3c8f1c7d491ebcb5d436f9a42db1d6f'
         write(STATE/'images.json',dict(oss=spark,comet=spark,init=init,catalog=catalog))
         print('Pinned public images and runtime checksums recorded; application JAR staged privately',flush=True)
@@ -106,10 +106,11 @@ class Gke:
               'resources':{'requests':{'cpu':'100m','memory':'64Mi'},'limits':{'cpu':'1','memory':'128Mi'}},
               'volumeMounts':[{'name':'benchmark-runtime','mountPath':'/runtime'},
                               {'name':'runtime-config','mountPath':'/runtime-config','readOnly':True}]}
-        template={'apiVersion':'v1','kind':'Pod','spec':{'securityContext':{'fsGroup':185},'initContainers':[init],
+        template={'apiVersion':'v1','kind':'Pod','metadata':{'labels':{'benchmark-executor-group':name}},'spec':{'tolerations':[{'key':'kubernetes.io/arch','operator':'Equal','value':'arm64','effect':'NoSchedule'}],'securityContext':{'fsGroup':185},'initContainers':[init],
                   'volumes':volumes,'containers':[{'name':'spark-kubernetes-executor',
                    'volumeMounts':[{'name':'benchmark-runtime','mountPath':'/opt/spark/bench'}],
                    'resources':{'requests':{'ephemeral-storage':'50Gi'},'limits':{'ephemeral-storage':'200Gi'}}}]}}
+        template['spec']['topologySpreadConstraints']=[dict(maxSkew=1,topologyKey='kubernetes.io/hostname',whenUnsatisfiable='DoNotSchedule',labelSelector={'matchLabels':{'benchmark-executor-group':name}})]
         files=dict(base['files']);files['executor-template.json']=json.dumps(template)
         payload=dict(application=base['application'],artifacts=base['artifacts'][engine],files=files)
         self.apply({'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':config_name},
@@ -140,14 +141,14 @@ class Gke:
            'spec':{'selector':{'app':'iceberg-rest'},'ports':[{'port':8181,'targetPort':8181}]}},
           {'apiVersion':'apps/v1','kind':'Deployment','metadata':{'name':'iceberg-rest','namespace':NS},
            'spec':{'replicas':1,'strategy':{'type':'Recreate'},'selector':{'matchLabels':{'app':'iceberg-rest'}},
-                   'template':{'metadata':{'labels':{'app':'iceberg-rest'}},'spec':{'serviceAccountName':'spark-bench',
+                   'template':{'metadata':{'labels':{'app':'iceberg-rest'}},'spec':{'tolerations':[{'key':'kubernetes.io/arch','operator':'Equal','value':'arm64','effect':'NoSchedule'}],'serviceAccountName':'spark-bench',
                      'securityContext':{'fsGroup':1000},'nodeSelector':{'cloud.google.com/gke-nodepool':'benchmark'},
                      'containers':[{'name':'catalog','image':json.loads((STATE/'images.json').read_text())['catalog'],
                        'env':[{'name':k,'value':v} for k,v in {'CATALOG_URI':'jdbc:sqlite:/var/lib/iceberg-rest/catalog.db',
                           'CATALOG_WAREHOUSE':'gs://'+c['bucket']+'/warehouse','CATALOG_IO__IMPL':'org.apache.iceberg.gcp.gcs.GCSFileIO',
                           'CATALOG_GCS_PROJECT__ID':c['project'],'JAVA_TOOL_OPTIONS':'-Xmx768m'}.items()],
                        'ports':[{'containerPort':8181}],
-                       'resources':{'requests':{'cpu':'250m','memory':'1Gi'},'limits':{'memory':'1Gi'}},
+                       'resources':{'requests':{'cpu':'100m','memory':'1Gi'},'limits':{'memory':'1Gi'}},
                        'readinessProbe':{'httpGet':{'path':'/v1/config','port':8181},'periodSeconds':5},
                        'volumeMounts':[{'name':'db','mountPath':'/var/lib/iceberg-rest'}]}],
                      'volumes':[{'name':'db','persistentVolumeClaim':{'claimName':'catalog-db'}}]}}}}]
@@ -160,12 +161,21 @@ class Gke:
             raise ValueError('retain-sorted requires OSS and --expected-snapshot')
         if getattr(args,'drop_smoke',False) and args.phase!='retain-sorted':
             raise ValueError('--drop-smoke is only valid for retain-sorted')
+        cached=STATE/'runtime-base.json'
+        assets={'run-select.py':ROOT/'scripts/benchmarks/run-select.py',
+                'run-map-select.py':ROOT/'scripts/benchmarks/run-map-select.py',
+                **{'sql/'+p.name:p for p in (ROOT/'sql/select').glob('*.json')}}
+        if not cached.exists():raise RuntimeError('Run the images command to stage the current query runtime before submitting')
+        staged=json.loads(cached.read_text())['files']
+        if any(staged.get(name)!=path.read_text() for name,path in assets.items()):
+            raise RuntimeError('Stale query runtime; re-run the images command before submitting')
         budget=getattr(args,'executor_budget',38)
         executors=getattr(args,'executors',None) or (1 if args.size=='smoke' else 14)
         if not 1<=executors<=14:raise ValueError('Executor count must be between 1 and 14')
         if (args.size=='full' and budget==38 and c.get('machine_type')=='c4-highmem-16-lssd'
                 and executors>2*int(c['nodes'])):
             raise ValueError('38 GiB executors fit at most two per C4 16-vCPU GKE node; use --executors 10 on five nodes, or explicitly select a different memory/node configuration')
+        task_slots=getattr(args,'task_slots',6)
         oss_heap='30g' if budget==36 else '32g'
         comet_offheap='28g' if budget==36 else '30g'
         current=json.loads(self.kubectl('get','pods','-o','json'))
@@ -181,7 +191,7 @@ class Gke:
           'catalog.service':'none','catalog.uri':'http://iceberg-rest:8181','catalog.warehouse':'gs://'+c['bucket']+'/warehouse',
           'storage.backend':'gcs','gcs.projectId':c['project'],'validation.enabled':'false',
           'spark.shufflePartitions':'280','spark.executor.instances':str(executors),
-          'spark.executor.cores':'6','spark.executor.memory':oss_heap if args.engine=='oss' else '4g',
+          'spark.executor.cores':str(task_slots),'spark.executor.memory':oss_heap if args.engine=='oss' else '4g',
           'spark.executor.memoryOverhead':'6g' if args.engine=='oss' else '4g',
           'spark.driver.cores':'5','spark.driver.memory':'15g','spark.driver.memoryOverhead':'3g'}
         if args.size=='smoke':props.update({'dataset.targetBytes':'1073741824','dataset.buckets':'2',
@@ -222,43 +232,53 @@ class Gke:
         if args.size=='full' and args.phase=='prepare':conf['spark.task.cpus']='3'
         if args.engine=='comet':conf.update({'spark.plugins':'org.apache.spark.CometPlugin',
           'spark.shuffle.manager':'org.apache.spark.sql.comet.execution.shuffle.CometShuffleManager',
+          'spark.comet.expression.RLike.enabled':'true','spark.comet.expression.RLike.allowIncompatible':'true',
           'spark.comet.enabled':'true','spark.comet.scan.icebergNative.enabled':'true','spark.comet.explain.fallback.enabled':'true',
           'spark.comet.scan.icebergNative.dataFileConcurrencyLimit':'2','spark.memory.offHeap.enabled':'true','spark.memory.offHeap.size':comet_offheap,
           'spark.comet.shuffle.compression.codec':'zstd','spark.comet.exec.spill.compression.codec':'zstd'})
         command=['--driver-class-path','/opt/spark/bench/jars/*:/opt/spark/bench/spark-bench-jobs.jar','--master','k8s://https://kubernetes.default.svc:443','--deploy-mode','client','--name',name,
                  '--driver-memory','15g','--executor-memory',oss_heap if args.engine=='oss' else '4g',
-                 '--executor-cores','6','--jars','/opt/spark/bench/spark-bench-jobs.jar']
+                 '--executor-cores',str(task_slots),'--jars','/opt/spark/bench/spark-bench-jobs.jar']
         for k,v in conf.items():command+=['--conf',k+'='+v]
         uri='gs://'+c['bucket']+'/query-results/'+name
         command+=['/opt/spark/bench/run-map-select.py','--properties','/config/effective.properties','--output','/work/results',
                   '--results-uri',uri,'--phase',args.phase,'--engine',args.engine]
+        command+=['--warmups',str(getattr(args,'warmups',1)),'--repetitions',str(getattr(args,'repetitions',2))]
+        if getattr(args,'query_ids',None):command+=['--query-ids',args.query_ids]
         if getattr(args,'expected_snapshot',None):command+=['--expected-snapshot',str(args.expected_snapshot)]
         if getattr(args,'drop_smoke',False):command+=['--drop-smoke']
         if args.reference:
             reference=args.reference
-            files={p.name:p.read_text() for p in reference.iterdir() if p.name in ['status.json','table-state.json','query-validation.json','key-selection.json'] or p.name.endswith('-map.sql')}
-            if not all(k in files for k in ['status.json','table-state.json','query-validation.json','key-selection.json']):raise RuntimeError('Incomplete reference directory')
+            files={p.name:p.read_text() for p in reference.iterdir() if p.name in ['status.json','table-state.json','query-validation.json','key-selection.json','late-filter-selection.json','zero-match-selection.json','powershell-hunt-selection.json','query-suite.json','regex-rules.json','powershell-hunt.json'] or p.name.endswith('-map.sql')}
+            required=['status.json','table-state.json','query-validation.json','query-suite.json','zero-match-selection.json']
+            if getattr(args,'query_ids',None)!='Q15':
+                required+=['key-selection.json','late-filter-selection.json','powershell-hunt-selection.json','regex-rules.json','powershell-hunt.json']
+            if not all(k in files for k in required):raise RuntimeError('Incomplete reference directory')
             self.apply({'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':name+'-reference'},'data':files})
             volumes.append({'name':'reference','configMap':{'name':name+'-reference'}})
             mounts.append({'name':'reference','mountPath':'/reference','readOnly':True});command+=['--reference-run','/reference']
         pod={'apiVersion':'v1','kind':'Pod','metadata':{'name':name,'labels':{'app':name,'spark-role':'driver'}},
-          'spec':{'serviceAccountName':'spark-bench','restartPolicy':'Never','nodeSelector':{'cloud.google.com/gke-nodepool':'benchmark'},
+          'spec':{'tolerations':[{'key':'kubernetes.io/arch','operator':'Equal','value':'arm64','effect':'NoSchedule'}],'serviceAccountName':'spark-bench','restartPolicy':'Never','nodeSelector':{'cloud.google.com/gke-nodepool':'benchmark'},
+          'affinity':{'podAffinity':{'requiredDuringSchedulingIgnoredDuringExecution':[{'labelSelector':{'matchLabels':{'app':'iceberg-rest'}},'topologyKey':'kubernetes.io/hostname'}]}},
           'securityContext':{'runAsUser':185,'runAsGroup':185,'fsGroup':185},'initContainers':[runtime_init],'containers':[{'name':'driver','image':image,
           'command':['/bin/bash','-c','mkdir -p /work/events\nexec /opt/spark/bin/spark-submit --conf "spark.driver.host=$SPARK_DRIVER_POD_IP" "$@"','spark-submit',*command],
           'env':[{'name':'SPARK_DRIVER_POD_IP','valueFrom':{'fieldRef':{'fieldPath':'status.podIP'}}},{'name':'SPARK_LOCAL_DIRS','value':'/data/local'}],
           'resources':{'requests':{'cpu':'5','memory':'18Gi','ephemeral-storage':'10Gi'},'limits':{'cpu':'5','memory':'18Gi','ephemeral-storage':'50Gi'}},
           'volumeMounts':mounts}], 'volumes':volumes}}
         write(dest/'driver-pod.json',pod);(dest/'submission.properties').write_text(properties)
-        write(dest/'run.json',dict(pod=name,resultsUri=uri,engine=args.engine,size=args.size,phase=args.phase,context=self.context))
+        write(dest/'run.json',dict(pod=name,resultsUri=uri,engine=args.engine,size=args.size,phase=args.phase,context=self.context,submittedAt=datetime.datetime.now(datetime.timezone.utc).isoformat()))
         self.apply(pod);write(STATE/'latest.json',dict(directory=str(dest),pod=name,resultsUri=uri))
         print('Submitted',name,'Results:',uri,flush=True)
 
     def watch(self):
         latest=json.loads((STATE/'latest.json').read_text());dest=Path(latest['directory']);name=latest['pod']
+        if (dest/'utilization/summary.json').exists():raise RuntimeError('Metrics already collected; refusing to overwrite the previous samples')
         stop=dest/'monitor.stop';stop.unlink(missing_ok=True)
         with (dest/'monitor.log').open('w') as log:
-            monitor=subprocess.Popen(['python3',str(ROOT/'scripts/monitoring/monitor-utilization.py'),'--context',self.context,
-              '--namespace',NS,'--output',str(dest/'utilization'),'--interval','15','--stop-file',str(stop)],stdout=log,stderr=subprocess.STDOUT)
+            monitor_args=['python3',str(ROOT/'scripts/monitoring/monitor-utilization.py'),'--context',self.context,
+              '--namespace',NS,'--output',str(dest/'utilization'),'--interval','10','--stop-file',str(stop)]
+            if getattr(self.args,'io_counters',False):monitor_args+=['--detailed','true']
+            monitor=subprocess.Popen(monitor_args,stdout=log,stderr=subprocess.STDOUT)
         try:
             while True:
                 pod=json.loads(self.kubectl('get','pod',name,'-o','json'))
@@ -278,6 +298,7 @@ class Gke:
         result=dest/'results/status.json'
         if phase!='Succeeded' or not result.exists() or json.loads(result.read_text()).get('status')!='success':
             raise RuntimeError('Job failed; inspect retained driver log and event logs')
+        write(dest/'collection-window.json',dict(finishedAt=datetime.datetime.now(datetime.timezone.utc).isoformat()))
         print('Collected',dest,flush=True)
 
 
@@ -287,10 +308,15 @@ def main():
     p.add_argument('--connection',type=Path,required=True)
     p.add_argument('--engine',choices=['oss','comet'],default='oss')
     p.add_argument('--size',choices=['smoke','full'],default='smoke')
-    p.add_argument('--phase',choices=['prepare','queries','all','retain-sorted'],default='all')
+    p.add_argument('--phase',choices=['prepare','queries','all','retain-sorted','regex-probe'],default='all')
     p.add_argument('--expected-snapshot',type=int,help='Required current sorted snapshot for destructive history retention')
     p.add_argument('--drop-smoke',action='store_true',help='Also purge the dedicated 1 GiB GKE smoke table during retain-sorted')
+    p.add_argument('--io-counters',action='store_true',help='Opt in to lightweight cAdvisor/node-exporter CPU, throttling, network and disk counters; no profiling')
     p.add_argument('--reference',type=Path)
+    p.add_argument('--task-slots',type=int,choices=[6,8,10],default=6)
+    p.add_argument('--query-ids',help='Comma-separated query IDs; use a reference to reuse parameters')
+    p.add_argument('--warmups',type=int,choices=[0,1],default=1)
+    p.add_argument('--repetitions',type=int,choices=range(1,11),default=2)
     p.add_argument('--executors',type=int,help='Explicit preparation/query executor count; defaults to 1 smoke / 14 full')
     p.add_argument('--executor-budget',type=int,choices=[36,38],default=38,help='Total executor container GiB; 36 fits three pods per C4 16-vCPU GKE node')
     args=p.parse_args();g=Gke(args);getattr(g,args.action)()

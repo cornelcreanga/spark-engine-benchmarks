@@ -14,6 +14,56 @@ m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 
 class Submission(unittest.TestCase):
+    def test_standalone_q15_calibrates_once_and_reuses_exact_oss_sql(self):
+        from unittest.mock import patch
+        spec=importlib.util.spec_from_file_location('map_q15',ROOT/'scripts/benchmarks/run-map-select.py')
+        runner=importlib.util.module_from_spec(spec);spec.loader.exec_module(runner)
+        with tempfile.TemporaryDirectory() as temp:
+            reference=None
+            for engine in ['oss','comet']:
+                app=object.__new__(runner.MapExperiment)
+                app.root=Path(temp)/engine;app.root.mkdir()
+                app.records=app.root/'executions.jsonl'
+                app.map='bench.events.fixture'
+                app.args=SimpleNamespace(engine=engine,query_ids='Q15',reference_run=reference,warmups=1,repetitions=2)
+                app.snapshot=lambda _:123
+                app.stats=lambda _:dict(rows=100,files=2)
+                schema=SimpleNamespace(json=lambda:'{}',fields=[SimpleNamespace(name='eventid'),SimpleNamespace(name='attributes')])
+                app.spark=SimpleNamespace(table=lambda _:SimpleNamespace(schema=schema))
+                seen=[]
+                frame=SimpleNamespace(_jdf=SimpleNamespace(queryExecution=lambda:SimpleNamespace(executedPlan=lambda:SimpleNamespace(toString=lambda:'scan'))))
+                def sql(text):
+                    if 'snapshot_id FROM' in text:return SimpleNamespace(collect=lambda:[[123]])
+                    seen.append(text)
+                    return frame
+                app.sql=sql
+                app.consume=lambda _:dict(fingerprint=['0','0','0'],samples=[])
+                app.save=lambda name,value:(app.root/name).write_text(json.dumps(value))
+                def measured(label,action,**extra):
+                    action()
+                    with app.records.open('a') as stream:stream.write(json.dumps(dict(wallSeconds=1,**extra))+'\n')
+                app.measured=measured
+                def forbidden(*args):raise AssertionError('Unrelated or repeated calibration')
+                app.choose_keys=app.choose_late_filter=app.powershell_population=app.parameters=app.check_regex_fixtures=forbidden
+                calibrations=[]
+                def calibrate():
+                    calibrations.append(True)
+                    return dict(predicate="eventid='80000000-0000-4000-8000-000000000000'",expectedMatches=0,candidateDataFiles=2,snapshot=123)
+                app.choose_zero_match=calibrate if engine=='oss' else forbidden
+                with patch.object(runner,'Path',side_effect=lambda value:ROOT/'sql/select/queries.json' if str(value)=='/opt/spark/bench/sql/queries.json' else Path(value)):
+                    app.queries()
+                self.assertEqual(len(seen),3)
+                self.assertEqual(len(set(seen)),1)
+                self.assertIn('VERSION AS OF 123',seen[0])
+                self.assertIn('to_json(map_from_entries',seen[0])
+                self.assertEqual(len(calibrations),1 if engine=='oss' else 0)
+                rows=json.loads((app.root/'query-validation.json').read_text())
+                self.assertEqual(rows,[dict(query='Q15',table='map',fingerprint=['0','0','0'])])
+                if reference:
+                    self.assertEqual((app.root/'Q15-map.sql').read_text(),(Path(reference)/'Q15-map.sql').read_text())
+                app.save('status.json',dict(status='success'))
+                reference=str(app.root)
+
     def test_retention_rejects_changed_snapshot_or_extra_references_before_mutation(self):
         spec=importlib.util.spec_from_file_location('map_runner',ROOT/'scripts/benchmarks/run-map-select.py')
         runner=importlib.util.module_from_spec(spec);spec.loader.exec_module(runner)
@@ -42,6 +92,18 @@ class Submission(unittest.TestCase):
         app.args=argparse.Namespace(phase='queries',engine='oss',drop_smoke=True)
         with self.assertRaisesRegex(ValueError,'only valid'):app.submit()
 
+    def test_stale_query_runtime_is_rejected_before_cloud_calls(self):
+        previous=m.STATE
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                m.STATE=Path(temp)
+                m.write(m.STATE/'runtime-base.json',dict(files={'sql/queries.json':'obsolete suite'}))
+                app=object.__new__(m.Gke);app.c={}
+                app.args=argparse.Namespace(phase='queries',engine='oss')
+                app.kubectl=lambda *a,**kw:self.fail('Stale runtime must not contact Kubernetes')
+                with self.assertRaisesRegex(RuntimeError,'Stale query runtime'):app.submit()
+        finally:m.STATE=previous
+
     def test_comet_full_submission(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp=Path(tmp);m.STATE=tmp/'runs'
@@ -51,7 +113,9 @@ class Submission(unittest.TestCase):
                 workload_service_account='jobs@example-project.iam.gserviceaccount.com',catalog_disk='example-catalog')))
             args=argparse.Namespace(connection=connection,engine='comet',size='full',phase='queries',reference=None)
             app=m.Gke(args);m.write(m.STATE/'images.json',dict(oss='example/oss@sha256:example',comet='example/comet@sha256:example',init='example/python@sha256:example'))
-            m.write(m.STATE/'runtime-base.json',dict(files={},application={'uri':'gs://example-bucket/app.jar','sha256':'example'},artifacts=dict(oss=[],comet=[])))
+            files={name:(ROOT/'scripts/benchmarks'/name).read_text() for name in ['run-select.py','run-map-select.py']}
+            files.update({'sql/'+p.name:p.read_text() for p in (ROOT/'sql/select').glob('*.json')})
+            m.write(m.STATE/'runtime-base.json',dict(files=files,application={'uri':'gs://example-bucket/app.jar','sha256':'example'},artifacts=dict(oss=[],comet=[])))
             app.kubectl=lambda *a,**kw:json.dumps({'items':[]})
             applied=[];app.apply=applied.append
             app.submit()
@@ -64,6 +128,11 @@ class Submission(unittest.TestCase):
             self.assertEqual(conf['spark.kubernetes.executor.limit.cores'],'5')
             self.assertEqual(command[command.index('--executor-cores')+1],'6')
             self.assertEqual(conf['spark.memory.offHeap.size'],'30g')
+            self.assertEqual(conf['spark.comet.expression.RLike.allowIncompatible'],'true')
+            payload=json.loads(next(obj for obj in applied if obj['metadata']['name'].endswith('-runtime'))['data']['runtime.json'])
+            template=json.loads(payload['files']['executor-template.json'])
+            self.assertEqual(template['spec']['topologySpreadConstraints'][0]['maxSkew'],1)
+            self.assertEqual(pod['spec']['affinity']['podAffinity']['requiredDuringSchedulingIgnoredDuringExecution'][0]['labelSelector']['matchLabels'],{'app':'iceberg-rest'})
             self.assertEqual(container['resources']['requests']['memory'],'18Gi')
             self.assertEqual(conf['spark.sql.catalog.bench.type'],'rest')
             self.assertEqual(conf['spark.sql.catalog.bench.io-impl'],'org.apache.iceberg.gcp.gcs.GCSFileIO')
@@ -72,6 +141,18 @@ class Submission(unittest.TestCase):
             self.assertEqual(conf['spark.sql.iceberg.vectorization.enabled'],'true')
             self.assertNotIn('spark.comet.metrics.enabled',conf)
             self.assertTrue(all('credentialsSecret' not in str(obj) for obj in applied))
+            args.task_slots=10;args.query_ids='Q06';args.warmups=0;args.repetitions=1
+            # Keep fake submissions distinct without touching real generated state.
+            from unittest.mock import patch
+            with patch.object(m.datetime,'datetime') as clock:
+                clock.now.return_value.strftime.return_value='custom-slots'
+                clock.now.return_value.isoformat.return_value='2026-01-01T00:00:00Z'
+                app.submit()
+            command=applied[-1]['spec']['containers'][0]['command']
+            self.assertEqual(command[command.index('--executor-cores')+1],'10')
+            self.assertEqual(command[command.index('--query-ids')+1],'Q06')
+            self.assertEqual(command[command.index('--warmups')+1],'0')
+            self.assertEqual(command[command.index('--repetitions')+1],'1')
 
 
 if __name__=='__main__':unittest.main()

@@ -1,15 +1,122 @@
 [
-  {"id":"Q01", "name":"event-summary", "sql":"SELECT cid,eventtype,date_trunc('minute',eventtime) AS minute,count(*) AS events FROM {table} GROUP BY cid,eventtype,date_trunc('minute',eventtime)"},
-  {"id":"Q02", "name":"tenant-investigation", "sql":"SELECT eventid,eventtime,eventtype,sid,{process_name} AS process_name FROM {table} WHERE cid={customer} AND eventtime >= TIMESTAMP {start} AND eventtime < TIMESTAMP {end}"},
-  {"id":"Q03", "name":"process-top-n", "sql":"SELECT cid,{process_name} AS executable,count(*) AS launches FROM {table} WHERE eventtype='process_activity' AND activity_id=1 GROUP BY cid,{process_name} ORDER BY launches DESC,cid,executable LIMIT 100"},
-  {"id":"Q04", "name":"dns-domains", "sql":"SELECT {dns_name} AS domain,count(*) AS queries,count(DISTINCT sid) AS machines FROM {table} WHERE eventtype='dns_activity' GROUP BY {dns_name}"},
-  {"id":"Q05", "name":"network-destinations", "sql":"SELECT {dst_ip} AS ip,{dst_port} AS port,count(DISTINCT sid) AS machines,count(*) AS events FROM {table} WHERE eventtype='network_activity' GROUP BY {dst_ip},{dst_port}"},
-  {"id":"Q06", "name":"machine-timeline", "sql":"SELECT eventid,eventtime,eventtype,{actor_pid} AS actor_pid FROM {table} WHERE cid={customer} AND sid={machine} ORDER BY eventtime,eventid"},
-  {"id":"Q07", "name":"process-network-correlation", "sql":"WITH launches AS (SELECT cid,sid,{process_pid} AS pid,min(eventtime) AS launched FROM {table} WHERE eventtype='process_activity' AND activity_id=1 GROUP BY cid,sid,{process_pid}), network AS (SELECT cid,sid,{actor_pid} AS pid,min(eventtime) AS contacted,count(*) AS events FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid,{actor_pid}) SELECT l.cid,l.sid,l.pid,n.events FROM launches l JOIN network n ON l.cid=n.cid AND l.sid=n.sid AND l.pid=n.pid WHERE n.contacted>=l.launched"},
-  {"id":"Q08", "name":"activity-bursts", "sql":"WITH counts AS (SELECT cid,sid,date_trunc('minute',eventtime) AS minute,count(*) AS events FROM {table} GROUP BY cid,sid,date_trunc('minute',eventtime)) SELECT *,events-lag(events) OVER (PARTITION BY cid,sid ORDER BY minute) AS delta FROM counts"},
-  {"id":"Q09", "name":"shredded-key-search", "sql":"SELECT count(*) AS matches FROM {table} WHERE {shredded_scope} AND {shredded_expr}={shredded_value}"},
-  {"id":"Q10", "name":"residual-key-search", "sql":"SELECT count(*) AS matches FROM {table} WHERE {residual_scope} AND {residual_expr}={residual_value}"},
-  {"id":"Q11", "name":"wide-tenant-read", "sql":"SELECT {wide_fields} FROM {table} WHERE cid={customer} AND eventtime>=TIMESTAMP {start} AND eventtime<TIMESTAMP {end}"},
-  {"id":"Q12", "name":"regex-single", "sql":"SELECT sum(CASE WHEN {command} RLIKE {regex_one} THEN 1 ELSE 0 END) AS matches FROM {table}"},
-  {"id":"Q13", "name":"regex-rule-bank", "sql":"SELECT {regex_counts} FROM {table}"}
+  {
+    "id": "Q01",
+    "name": "event-summary",
+    "sql": "SELECT cid,eventtype,date_trunc('minute',eventtime) AS minute,count(*) AS events FROM {table} GROUP BY cid,eventtype,date_trunc('minute',eventtime)",
+    "feature": "grouped-aggregation",
+    "description": "Count events per customer, event type and minute.",
+    "featureDescription": "Narrow column scan and grouped aggregation."
+  },
+  {
+    "id": "Q02",
+    "name": "process-top-n",
+    "sql": "SELECT cid,{process_name} AS executable,count(*) AS launches FROM {table} WHERE eventtype='process_activity' AND activity_id=1 GROUP BY cid,{process_name} ORDER BY launches DESC,cid,executable LIMIT 100",
+    "feature": "top-n-sort",
+    "description": "Return the 100 most frequent process executables.",
+    "featureDescription": "Aggregation followed by an ordered top-N limit."
+  },
+  {
+    "id": "Q03",
+    "name": "network-destinations",
+    "sql": "SELECT {dst_ip} AS ip,{dst_port} AS port,count(DISTINCT sid) AS machines,count(*) AS events FROM {table} WHERE eventtype='network_activity' GROUP BY {dst_ip},{dst_port}",
+    "feature": "exact-distinct",
+    "description": "Count distinct machines contacting each destination IP and port.",
+    "featureDescription": "Exact distinct aggregation and its shuffle/state cost."
+  },
+  {
+    "id": "Q04",
+    "name": "process-network-correlation",
+    "sql": "WITH launches AS (SELECT cid,sid,{process_pid} AS pid,min(eventtime) AS launched FROM {table} WHERE eventtype='process_activity' AND activity_id=1 GROUP BY cid,sid,{process_pid}), network AS (SELECT cid,sid,{actor_pid} AS pid,min(eventtime) AS contacted,count(*) AS events FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid,{actor_pid}) SELECT l.cid,l.sid,l.pid,n.events FROM launches l JOIN network n ON l.cid=n.cid AND l.sid=n.sid AND l.pid=n.pid WHERE n.contacted>=l.launched",
+    "feature": "join",
+    "description": "Correlate process launches with subsequent network activity.",
+    "featureDescription": "Join two filtered/aggregated event streams on customer, machine and process identity."
+  },
+  {
+    "id": "Q05",
+    "name": "activity-bursts",
+    "sql": "WITH counts AS (SELECT cid,sid,date_trunc('minute',eventtime) AS minute,count(*) AS events FROM {table} GROUP BY cid,sid,date_trunc('minute',eventtime)) SELECT *,events-lag(events) OVER (PARTITION BY cid,sid ORDER BY minute) AS delta FROM counts",
+    "feature": "window",
+    "description": "Compute the change in each machine’s event count between observed minutes.",
+    "featureDescription": "Partitioned ordered window evaluation using LAG."
+  },
+  {
+    "id": "Q06",
+    "name": "attribute-key-search",
+    "feature": "attribute-lookup",
+    "sql": "SELECT count(CASE WHEN {shredded_scope} AND {shredded_expr}={shredded_value} THEN 1 END) AS primary_matches,count(CASE WHEN {residual_scope} AND {residual_expr}={residual_value} THEN 1 END) AS secondary_matches FROM {table}",
+    "description": "Count matches for two real attribute keys in one scan.",
+    "featureDescription": "MAP lookup versus typed VARIANT extraction; includes shredded and residual keys in paired tests."
+  },
+  {
+    "id": "Q07",
+    "name": "wide-tenant-read",
+    "sql": "SELECT {wide_fields} FROM {table} WHERE cid={customer} AND eventtime>=TIMESTAMP {start} AND eventtime<TIMESTAMP {end}",
+    "feature": "wide-filtered-projection",
+    "description": "Read all event fields for one customer and time interval.",
+    "featureDescription": "Wide projection, payload decoding and result materialization after customer/time filtering."
+  },
+  {
+    "id": "Q08",
+    "name": "regex-rule-bank",
+    "sql": "SELECT {regex_counts} FROM {table}",
+    "feature": "regex",
+    "description": "Evaluate 25 independent command-line detection patterns.",
+    "featureDescription": "Regex evaluation on long strings; each rule contributes its own count."
+  },
+  {
+    "id": "Q09",
+    "name": "late-filter-count",
+    "feature": "selective-filter-count",
+    "sql": "SELECT count(*) AS matches FROM {table} WHERE {late_predicate}",
+    "description": "Count rows matching a selective predicate on activity_id and severity_id.",
+    "featureDescription": "Row-level filtering of narrow scalar columns without decoding attribute payloads; a late-filter/count workload."
+  },
+  {
+    "id": "Q10",
+    "name": "late-materialization-map",
+    "feature": "late-payload-materialization",
+    "sql": "SELECT eventid,{attribute_payload} AS attributes FROM {table} WHERE {late_predicate}",
+    "description": "Return event IDs and complete attribute payloads for exactly the Q09 matches.",
+    "featureDescription": "Late materialization of MAP payloads (or the matching VARIANT payload); rejected rows need no output payload."
+  },
+  {
+    "name": "powershell-suspicious-activity",
+    "feature": "selective-powershell-regex",
+    "sql": "SELECT eventid,eventtime,cid,sid,{process_name} AS executable,{powershell_command} AS command_line FROM {table} WHERE {powershell_scope} AND {powershell_command} RLIKE {powershell_hunt_regex}",
+    "description": "Find rare PowerShell process launches with a long encoded-command argument.",
+    "featureDescription": "Selective executable filtering followed by a portable regex hunt, returning matching activity details.",
+    "id": "Q11"
+  },
+  {
+    "id": "Q12",
+    "name": "process-without-network",
+    "feature": "anti-join-subquery",
+    "description": "Find process launches with no matching network activity in the next five minutes.",
+    "featureDescription": "Correlated NOT EXISTS / anti-join with ordinary NULL-key equality and a bounded time predicate.",
+    "sql": "WITH launches AS (SELECT eventid,cid,sid,{process_pid} AS pid,eventtime AS launched FROM {table} WHERE eventtype='process_activity' AND activity_id=1), network AS (SELECT cid,sid,{actor_pid} AS pid,eventtime AS contacted FROM {table} WHERE eventtype='network_activity') SELECT l.eventid,l.cid,l.sid,l.pid,l.launched FROM launches l WHERE NOT EXISTS (SELECT 1 FROM network n WHERE n.cid=l.cid AND n.sid=l.sid AND n.pid=l.pid AND n.contacted>=l.launched AND n.contacted<l.launched + INTERVAL 5 MINUTES)"
+  },
+  {
+    "id": "Q13",
+    "name": "attribute-key-expansion",
+    "feature": "nested-data-expansion",
+    "description": "Expand attribute entries and count two observed keys within their selected event scopes.",
+    "featureDescription": "Lateral EXPLODE of MAP entries, or VARIANT_EXPLODE of object fields, followed by key filtering and aggregation.",
+    "sql": "SELECT e.eventtype,a.key,count(*) AS occurrences FROM {table} e, LATERAL {attribute_generator} a WHERE ({expanded_scope}) AND a.key IN ({expanded_keys}) GROUP BY e.eventtype,a.key"
+  },
+  {
+    "id": "Q14",
+    "name": "process-dns-network-correlation",
+    "feature": "multiway-join",
+    "description": "Correlate each process identity with its first observed DNS and network activity within five minutes of launch.",
+    "featureDescription": "Three-way join of separately aggregated streams; one row per customer/machine/PID prevents raw-event Cartesian multiplication.",
+    "sql": "WITH launches AS (SELECT cid,sid,{process_pid} AS pid,min(eventtime) AS launched FROM {table} WHERE eventtype='process_activity' AND activity_id=1 GROUP BY cid,sid,{process_pid}), dns AS (SELECT cid,sid,{actor_pid} AS pid,min(eventtime) AS resolved,count(*) AS dns_events FROM {table} WHERE eventtype='dns_activity' GROUP BY cid,sid,{actor_pid}), network AS (SELECT cid,sid,{actor_pid} AS pid,min(eventtime) AS contacted,count(*) AS network_events FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid,{actor_pid}) SELECT l.cid,l.sid,l.pid,l.launched,d.resolved,n.contacted,d.dns_events,n.network_events FROM launches l JOIN dns d ON l.cid=d.cid AND l.sid=d.sid AND l.pid=d.pid JOIN network n ON l.cid=n.cid AND l.sid=n.sid AND l.pid=n.pid WHERE d.resolved>=l.launched AND d.resolved<l.launched + INTERVAL 5 MINUTES AND n.contacted>=l.launched AND n.contacted<l.launched + INTERVAL 5 MINUTES"
+  },
+  {
+    "id": "Q15",
+    "name": "zero-match-late-materialization-map",
+    "feature": "zero-match-late-payload-materialization",
+    "sql": "SELECT eventid,{attribute_payload} AS attributes FROM {table} WHERE {zero_match_predicate}",
+    "description": "Project event IDs and complete attribute payloads for a verified-absent event ID.",
+    "featureDescription": "Zero-result payload deferral using a pushable scalar equality that survives conservative file bounds; separates filter/metadata reads from unnecessary MAP or VARIANT payload work."
+  }
 ]
