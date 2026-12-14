@@ -1,34 +1,40 @@
 # SELECT benchmark proposals
 
-An initial OSS-only MAP/VARIANT SELECT suite is implemented in the
-[Minikube prototype](minikube.md), with executable templates in
-`sql/select/queries.json`. Multi-engine execution, threat-fixture generation and
-the broader stress variants below remain proposals. The goal is to compare read
-and analytics workloads using the same immutable Iceberg input.
+The feature-focused SELECT suite is implemented for Minikube MAP/VARIANT smoke
+checks and GKE MAP-only OSS/Comet comparisons. Executable SQL, brief workload
+and feature descriptions live in [the registry](../sql/select/README.md).
+The additional stress experiments below remain proposals.
 
-## Proposed query suite
+The [distributed data lake benchmark roadmap](benchmark-roadmap.md) tracks
+query coverage gaps, dataset changes and experiments connecting reads to
+compaction and CDC. The [local analytics suite](local-analytics.md) extends
+the 15 queries below through Q53 on a new one-hour fixture.
 
-| ID | Workload / question | Main operations |
+## Current query suite
+
+| ID | Workload | Main feature |
 |---|---|---|
-| Q01 | Event counts per customer, event type and minute | Narrow scan, timestamp expressions, aggregation |
-| Q02 | Selected event fields for one customer within a ten-minute interval | Partition pruning, predicate pushdown, projection |
-| Q03 | Most frequent executable names among process launches per customer | String decoding, aggregation, top-N sort |
-| Q04 | Most queried DNS domains and number of distinct machines querying each | String aggregation, exact distinct counts |
-| Q05 | Destination IP/port pairs contacted by the most machines | High-cardinality aggregation, shuffle |
-| Q06 | A single machine's event timeline | Selective filtering, ordering |
-| Q07 | Launched processes that subsequently produced network events | Filtered self-join, process correlation |
-| Q08 | Machines with the largest increases in event counts between minutes | Aggregation, window functions |
-| Q09 | Search a physically shredded attribute key and its MAP equivalent | Map lookup versus Variant extraction |
-| Q10 | Search a residual attribute key and its MAP equivalent | Map lookup versus residual Variant extraction |
-| Q11 | All event fields for a customer and time interval | Wide decoding, map materialization |
-| Q12 | Command-line threat hunting using one regular expression | String scan, regex evaluation |
-| Q13 | Command-line threat hunting using independent regex rules | Multiple regex evaluations per row |
+| Q01 | Count events per customer, event type and minute. | Narrow column scan and grouped aggregation. |
+| Q02 | Return the 100 most frequent process executables. | Aggregation followed by an ordered top-N limit. |
+| Q03 | Count distinct machines contacting each destination IP and port. | Exact distinct aggregation and its shuffle/state cost. |
+| Q04 | Correlate process launches with subsequent network activity. | Join two filtered/aggregated event streams on customer, machine and process identity. |
+| Q05 | Compute the change in each machine’s event count between observed minutes. | Partitioned ordered window evaluation using LAG. |
+| Q06 | Count matches for two real attribute keys in one scan. | MAP lookup versus typed VARIANT extraction; includes shredded and residual keys in paired tests. |
+| Q07 | Read all event fields for one customer and time interval. | Wide projection, payload decoding and result materialization after customer/time filtering. |
+| Q08 | Evaluate 25 independent command-line detection patterns. | Regex evaluation on long strings; each rule contributes its own count. |
+| Q09 | Count rows matching a selective predicate on activity_id and severity_id. | Row-level filtering of narrow scalar columns without decoding attribute payloads; a late-filter/count workload. |
+| Q10 | Return event IDs and complete attribute payloads for exactly the Q09 matches. | Late materialization of MAP payloads (or the matching VARIANT payload); rejected rows need no output payload. |
+| Q11 | Find rare PowerShell process launches with a long encoded-command argument. | Selective executable filtering followed by a portable regex hunt, returning matching activity details. |
+| Q12 | Find process launches with no matching network activity in the next five minutes. | Correlated NOT EXISTS / anti-join with ordinary NULL-key equality and a bounded time predicate. |
+| Q13 | Expand attribute entries and count two observed keys within their selected event scopes. | Lateral EXPLODE of MAP entries, or VARIANT_EXPLODE of object fields, followed by key filtering and aggregation. |
+| Q14 | Correlate each process identity with its first observed DNS and network activity within five minutes of launch. | Three-way join of separately aggregated streams; one row per customer/machine/PID prevents raw-event Cartesian multiplication. |
+| Q15 | Project event IDs and complete attribute payloads for a verified-absent event ID. | Zero-result payload deferral using a pushable scalar equality that survives conservative file bounds; separates filter/metadata reads from unnecessary MAP or VARIANT payload work. |
 
 Use actual generated values for query parameters. Include frequent and uncommon
 customers, machines and executable names, and record selectivity. The current
 dataset covers one hour; time predicates must fall inside that hour.
 
-Q07 must use customer and machine identity along with process identity. Process
+Q04 must use customer and machine identity along with process identity. Process
 launch rows identify the launched process, while related DNS/network rows identify
 it through `actor.process`; joining the same field name on both sides would be
 incorrect. Bound the time interval and account for process-ID reuse. Aggregate or
@@ -41,7 +47,7 @@ than nested native OCSF documents. See [the dataset contract](dataset.md).
 
 ## Regex-heavy threat hunting
 
-Q12/Q13 scan command lines for suspicious patterns. Detection strings are inert data;
+Q08 scans command lines for suspicious patterns. Detection strings are inert data;
 the benchmark never executes commands. The rules represent benchmark workloads,
 not a production detection system.
 
@@ -102,7 +108,7 @@ fixture content in the input fingerprint. Record eligible rows, non-null rows,
 string-length distribution, injected cases and observed matches per rule. Observed
 matches can exceed injected positives when a normal synthetic command also matches.
 
-Existing input can run the baseline regex queries immediately after implementation,
+Existing input can run Q08,
 but may contain few or no positives. Controlled positive/near-match studies need a
 new table; existing input must not be overwritten.
 
@@ -150,17 +156,35 @@ Report mixed/native/JVM coverage alongside timings. Only report bytes-per-second
 for a clearly defined denominator, such as physical scan bytes or processed string
 bytes; these are different metrics.
 
-## Suggested implementation order
+## Further experiments
 
-1. Add a SELECT runner with query parameters, warm-up/repetition controls, bounded
-   result consumption and the existing result/metrics format.
-2. Implement Q01, Q02, Q03 and Q05 against existing input.
-3. Add Q07 and validate process correlation on a small deterministic fixture.
-4. Add R1/R2 against existing command lines, then deterministic threat fixtures for
-   R3 and the dedicated map/scalar dataset for R4.
-5. Extend to window queries, wide reads and layout comparisons after the initial
-   suite produces reproducible results.
+1. Controlled near-match / long-string regex inputs, with an explicit dataset fingerprint.
+2. Dedicated scalar/MAP copies of identical strings to isolate lookup overhead.
+3. Reader-supported late filtering/materialization on/off comparisons for Q09/Q10,
+   recording actual pushed predicates, pruning and decoded payload metrics.
+4. Layout comparisons against immutable small-file, bin-packed and sorted snapshots.
 
-Start with one smoke dataset to check query semantics and engine coverage before
-scheduling a full comparison. This proposal does not authorize infrastructure
-creation or a benchmark run.
+Start with a smoke dataset to check semantics and engine coverage before a full
+comparison. This document does not authorize infrastructure creation or a run.
+
+## Implemented join and expansion workloads
+
+The former coverage-gap proposals are now executable **Q12–Q14**:
+
+- **Q12: NOT EXISTS anti-join** finds launches without matching network activity
+  in the next five minutes. It tests unmatched rows, NULL-key equality and
+  correlated-subquery planning in addition to the inner join in Q04.
+- **Q13: attribute expansion** uses `EXPLODE` for MAP and `VARIANT_EXPLODE` for
+  VARIANT objects, counting the same selected literal keys. It tests row expansion
+  and post-expansion filtering without comparing incompatible raw value types.
+- **Q14: three-way correlation** joins per-identity launch, DNS and network
+  aggregates, avoiding Cartesian multiplication of raw events. Record the actual
+  physical join strategy; three SQL inputs do not guarantee two shuffle joins.
+
+The [query guide](../sql/select/README.md#anti-join-attribute-expansion-and-multiway-join)
+records exact time/count semantics and limitations. Local Spark fixture execution
+is available through `:jobs-spark40:verifySelectProposals`; performance/native
+coverage still requires a separately authorized benchmark run.
+
+See [Spark join types](https://spark.apache.org/docs/4.0.2/sql-ref-syntax-qry-select-join.html)
+and [lateral table-valued functions](https://spark.apache.org/docs/4.0.0/sql-ref-syntax-qry-select-tvf.html).

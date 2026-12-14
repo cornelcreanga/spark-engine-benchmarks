@@ -118,6 +118,17 @@ uses `QueryMetrics` for lightweight counters and distributed result consumption;
 SQL definitions live under `sql/select/`. Retained sorted snapshots are SELECT
 inputs rather than being restored to small files before every query.
 
+`scripts/benchmarks/local-analytics.py` runs the [53-query analytics suite](local-analytics.md)
+in Docker. It builds ten Iceberg tables, validates the four event layouts and
+checks query results against a bounded Python reference. For Q49–Q53,
+`analytics_pages.py` inspects the Parquet indexes on the sorted MAP snapshot.
+The optional [Trino comparison](local-analytics.md#parquet-page-indexes) in
+`trino_pages.py` serves just that snapshot's table metadata over isolated
+loopback and reuses the Trino SQL translator and fingerprint sink.
+The [reader diagnostics](reader-diagnostics.md) use the same local launcher.
+Only `--trace-reads` installs the Hadoop `LocalReadTrace` file system for that
+Spark process. Its ranges cover local Parquet streams in a single JVM.
+
 ## Standalone Parquet writer benchmark
 
 `hardwoodsinglewriter/` is an optional Java 21 application, separate from the Spark
@@ -131,3 +142,23 @@ The [GKE query adapter](gke.md) reuses the SQL registry and JVM task counters,
 with a separate MAP-only runner and Terraform-managed single-zone GKE stack.
 It uses matched Spark/Iceberg images, a retained REST catalog disk and GCS data;
 the Minikube adapter remains a smoke-only deployment.
+
+The separate [Trino SELECT adapter](trino.md) renders/deploys Trino coordinator and
+workers on existing GKE nodes. It consumes the Spark suite's saved SQL parameters,
+snapshot and expected fingerprints, with explicit dialect translation and a
+distributed SQL result sink. `config/engines/trino.json` pins the runtime and
+cache policy; it is not a Spark runtime profile for the Java runner. Its pod
+budgets match the GKE OSS comparison, while engine concurrency and FileIO
+differences remain explicit. Planning is offline; deployment, measurement and
+engine removal are separate commands.
+
+## Local Structured Streaming CDC
+
+`scripts/benchmarks/local-cdc.py` stages an allowlist of public runtime/config
+files and launches a disposable local Spark container. Its
+`run-streaming-cdc.py` job uses the shared OCSF generator and task counters with
+a checkpointed file stream and `foreachBatch(MERGE INTO)`. `cdc_model.py` supplies
+an independent bounded reference model. The isolated format-v3 target writes
+deletion vectors; input, checkpoints, recovery attempts and correctness results
+remain under ignored `build/`. See [the executable guide](structured-streaming-cdc.md)
+for measurement boundaries and limitations versus the full CDC proposal.

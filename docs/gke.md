@@ -4,6 +4,9 @@ This path runs **OSS Apache Spark on Kubernetes**, with a second image adding
 Apache DataFusion Comet. It does not use Dataproc or Google's managed Spark
 runtime. Spark 4.1.4 and Iceberg 1.12.0 are matched; Comet is 1.2.0.
 
+The [Trino SELECT adapter](trino.md) reuses the saved Spark snapshot, query
+parameters and fingerprints on matched GKE nodes, with explicit cache disabling.
+
 ## Infrastructure and lifecycle
 
 `infrastructure/gke/` defines a single-zone Standard cluster with five
@@ -101,12 +104,23 @@ and 14 executors. Each executor requests/limits **5 Kubernetes CPUs** and advert
 overhead. The smoke uses one executor, with the same per-pod allocations. Record
 actual node allocatable resources and pod placement before interpreting results.
 
-All 13 SQL templates in [the registry](../sql/select/README.md) run MAP-only.
-Q09/Q10 sample candidate names/values from 64 rows, then count both predicates
-on the full event scope. Common/less-common labels compare only the selected pair,
-not every possible MAP key; no shredding is claimed. Their selected match counts are asserted. Q11 canonicalizes MAP key order
-for stable cross-engine fingerprints, so its time includes that expression and
-the distributed output sink. The regex compatibility fixtures remain enabled.
+All **15 SQL workloads** in [the registry](../sql/select/README.md) run MAP-only.
+Q06 samples candidate keys/values from 64 rows, then counts both predicates on the
+full event scope. Common/less-common labels compare only that selected pair; no
+shredding is claimed. Both match counts are asserted in one combined query.
+Q07 canonicalizes MAP key order for stable cross-engine fingerprints.
+Q09/Q10 share a selective activity/severity predicate chosen by an untimed
+narrow-column aggregation (target 0.5%; actual selectivity is recorded). Q09
+returns only a count; Q10 consumes complete MAP payloads for matching rows, including
+key-order canonicalization and result-sink cost. These target reader optimizations;
+SQL/plan markers alone do not prove late materialization. Reader support and
+pruning/decoded-row metrics must be checked before interpreting results.
+The saved `query-suite.json` and `summary.json` include query/feature descriptions.
+Q15 adds a verified-absent event-ID lookup with complete MAP projection and an
+asserted empty result. `zero-match-selection.json` records its untimed absence
+check and conservative file-bound overlap; see the
+[zero-match contract](../sql/select/README.md#zero-match-payload-materialization).
+The regex compatibility fixtures remain enabled. The suite now uses consecutive IDs; create a fresh OSS reference for comparisons.
 
 Each query gets **one warm-up and two measured repetitions**, with no explicit
 DataFrame cache. Repetition warms execution/JIT and available caches; GCS reads
@@ -184,3 +198,119 @@ retained snapshot file list after expiration. Remove only an explicit reviewed
 list of unreferenced files within that table's data prefix, with no active writers;
 never delete by a warehouse-wide wildcard. Verify the retained file inventory
 again after removal. Keep this deletion inventory with the maintenance report.
+
+Q11 is the [rare PowerShell hunt](../sql/select/README.md#rare-powershell-hunt-and-regex-contract).
+All regex fixtures are RE2/J-validated, while actual SQL regex backend coverage
+remains engine/version dependent. No threat strings are injected into retained data.
+
+Re-run the `images` staging command after changing runner code or SQL/regex
+assets. Submission rejects cached runtime assets that differ from this checkout,
+so a stale image payload cannot silently run the previous query suite.
+
+The suite also includes **Q12** (five-minute `NOT EXISTS` anti-join), **Q13**
+(lateral MAP/VARIANT key expansion), and **Q14** (three-way process/DNS/network
+join after per-identity aggregation). See [query semantics](../sql/select/README.md#anti-join-attribute-expansion-and-multiway-join)
+for time boundaries, NULL handling, expansion cost and PID-reuse limitations.
+
+## Two-node C4N query comparison
+
+The stack supports `machine_type`, `node_count`, `kubernetes_version` and
+`release_channel` overrides. The five-executor comparison uses **two
+`c4n-highmem-16-lssd` workers** (124 GiB memory and two local SSDs each), five
+executors with five requested/limited CPUs and six task slots, and one five-CPU
+driver. Executor memory budgets are 38 GiB and the driver budget is 18 GiB.
+Check actual GKE allocatable memory before submission: one node must fit three
+executors, while the other fits two executors and the driver. Executor topology
+spread keeps placement balanced. The driver shares the catalog node, leaving the
+other node available for three executors despite system CPU requests. The catalog
+requests 100 millicores without a CPU limit, keeping the five-CPU Spark allocations
+schedulable on these nodes. Plans and
+mocked tests must be reviewed before apply.
+
+After provisioning and staging the runtime, run only queries against the retained
+sorted table (do not regenerate it):
+
+```bash
+python3 scripts/benchmarks/gke-map-select.py submit --connection infrastructure/gke/local/connection.json \
+  --size full --phase queries --engine oss --executors 5
+python3 scripts/benchmarks/gke-map-select.py watch --connection infrastructure/gke/local/connection.json --io-counters
+# Wait until the next UTC minute after collection, then use the OSS results directory.
+python3 scripts/benchmarks/gke-map-select.py submit --connection infrastructure/gke/local/connection.json \
+  --size full --phase queries --engine comet --executors 5 --reference build/gke-select/OSS_RUN/results
+python3 scripts/benchmarks/gke-map-select.py watch --connection infrastructure/gke/local/connection.json --io-counters
+```
+
+For a standalone zero-match payload test, add `--query-ids Q15` to the OSS
+submission. This creates a fresh reference containing only Q15, with an untimed
+narrow event-ID calibration and no unrelated query selection scans. Use that
+result directory with `--query-ids Q15 --reference ...` for Comet and the Trino
+adapter. The reference keeps the complete current query registry but validates
+only the selected query; it cannot substitute for a successful full-suite run.
+
+Comet explicitly sets `spark.comet.expression.RLike.enabled=true` and
+`spark.comet.expression.RLike.allowIncompatible=true` for native Rust regex.
+Fixture/result comparisons remain enabled because opting in accepts potential
+Java/Rust semantic differences. Outside timing, regex queries inspect native
+expression protobuf field types and save `*-native-regex.json`; missing native
+RLIKE or a JVM scalar-UDF path fails the coverage check. No credential-bearing
+operator protobufs are dumped. Executed scan metrics provide separate execution
+coverage; flags and plan markers alone remain insufficient evidence.
+The optional `--phase regex-probe --engine comet --executors 1` preflight writes
+tiny Parquet fixtures under its own results prefix before evaluating all patterns.
+This prevents Catalyst from folding literal matches away. It does not modify the
+benchmark table; collect it with `watch` before submitting the full suite.
+
+For requested CPU-versus-I/O diagnosis, apply `infrastructure/gke/node-exporter.yaml`
+and pass `--io-counters` to `watch`. This opts into read-only CPU, CFS throttling,
+network, disk and pressure counters every ten seconds, alongside task/event
+metrics. There are no profilers, thread/stack samples, eBPF probes or NVMe latency
+probes. Repeated collection refuses to overwrite an existing utilization summary.
+
+`scripts/monitoring/collect-gcp-io.py` reads existing GCS server byte/request metrics
+for each isolated engine window. GCS uses 60-second periods with ingestion delay;
+keep engine windows disjoint and collect after metrics arrive. Output distinguishes
+fully contained periods from overlapping boundary periods, and preserves response
+codes including bytes from cancelled range reads. It counts object response bytes,
+including metadata/JAR/report reads, rather than claiming pure Parquet payload bytes.
+Spark/Comet task input counters are also retained per query but their accounting
+differs. Node receive bytes include shuffle traffic and must not be relabelled
+as Parquet bytes. Low CPU alone does not establish a storage bottleneck, and Linux
+I/O wait does not measure time blocked on GCS sockets. Missing latency/counters
+must be labelled unavailable. Retain the sorted table and remove compute after both
+engines' results and metrics are collected.
+
+In the two-node 16-vCPU layout, executor CPU capacity is **25 vCPUs** (five
+limits of five), while total worker capacity is 32 vCPUs. Normalize executor
+utilization and CFS throttling against the executor limits; 78.1% node CPU can
+already mean that all executor CPU is busy. Free node cores do not establish
+that the executors are waiting for Parquet I/O.
+
+## ARM Q06 task-slot sweep
+
+The recorded C4A sweep below used larger nodes than the Intel run and is a
+historical configuration, not the default for future comparisons. Future runs
+must match node count, vCPUs per node and executor CPU limits; do not increase
+node CPU counts to match networking. Report physical cores/SMT and any networking
+differences separately.
+
+The historical test kept five executor CPU limits of five, the 38 GiB
+engine-specific memory budgets and the existing sorted snapshot. It used
+`c4a-standard-32-lssd`, two workers and `network_tier="TIER_1"` in an ignored
+Terraform variables file. This shape has six local SSDs and 32 physical ARM cores
+per node. Spark CPU quotas remain independent of task slots and node core count.
+
+Stage current runtime assets, then submit sequentially for each engine and slot
+count (6, 8, 10), collecting each application before submitting the next:
+
+```bash
+python3 scripts/benchmarks/gke-map-select.py submit --connection infrastructure/gke/local/connection.json \
+  --size full --phase queries --engine comet --executors 5 --task-slots 8 \
+  --query-ids Q06 --warmups 0 --repetitions 1 --reference build/gke-select/OSS_RUN/results
+python3 scripts/benchmarks/gke-map-select.py watch --connection infrastructure/gke/local/connection.json --io-counters
+```
+
+The reference supplies the exact SQL, selected keys and expected fingerprint;
+Q06-only mode skips unrelated regex fixtures and parameter-selection scans.
+Record the lack of warm-up and the single sample per setting. Verify actual
+ARM64 execution and the requested network tier from live nodes, retain all results, then
+remove compute using the same Terraform variables file as provisioning.

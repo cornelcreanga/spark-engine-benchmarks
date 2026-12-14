@@ -1,5 +1,16 @@
 # Dataset contract
 
+The opt-in [analytics-v1 profile](local-analytics.md) fixes a one-hour, 14-class
+mix and an ordered list of 200 promoted paths. It uses calibrated process details
+with a separate distribution of related events. The local suite derives four
+physical representations and join inputs from one tagged MAP snapshot.
+The standard calibrated session mix and field ranking below remain the defaults.
+
+The [CDC workload proposal](cdc-benchmark-proposal.md) describes a separate copy
+of this OCSF MAP dataset, bucketed by event ID and updated every minute. It is a
+full-scale design. The [local Structured Streaming smoke](structured-streaming-cdc.md)
+implements a smaller bounded producer and checkpointed MoR/DV sink.
+
 Every profile generates one wide table from
 [pinned OCSF 1.9.0 definitions](https://schema.ocsf.io/1.9.0/)
 (`bench.events.machine_events_ocsf_public` by default) as calibrated process sessions
@@ -13,9 +24,11 @@ The stored schema has 200 promoted OCSF scalar columns, five benchmark columns
 `MAP<STRING,STRING>` column: 206 columns total. `eventtype` contains the canonical
 OCSF class name; `class_uid`, `activity_id`, `category_uid`, and `type_uid` contain
 OCSF identifiers, with `type_uid = class_uid * 100 + activity_id`. Existing UUID
-strings, one-hour timestamps, and customer bucket skew are retained. Partitioning is
-`hours(eventtime), bucket(N, cid), bucket(N, eventtype)`: the classes hash into N
-buckets (16 by default) instead of one partition per class, giving N x N partitions.
+strings, one-hour timestamps, and customer bucket skew are retained. The default
+`dataset.partitioning=hour-customer-eventtype` uses
+`hours(eventtime), bucket(N, cid), bucket(N, eventtype)` with up to N × N
+partitions per hour. The analytics profiles set `dataset.partitioning=customer`
+for `bucket(N, cid)` alone. In both modes `dataset.buckets` sets N.
 
 “Most common” means the number of concrete class definitions containing a scalar
 path, not measured production traffic. Ties prefer shallower paths, then sort by
@@ -125,7 +138,7 @@ profile in `dataset-generator/src/test/resources/calibration/`.
 
 ## Compaction and repeatability
 
-Defaults preserve the requested 512 MiB target, 3 minimum input files, 10 GiB file-group limit, 100 concurrent rewrites, partial progress enabled, and at most 10 partial commits. The rewrite strategy is explicitly `sort` with `eventtype ASC, cid ASC, sid ASC`, since each partition holds several classes per eventtype bucket.
+Defaults preserve the requested 512 MiB target, 3 minimum input files, 10 GiB file-group limit, 100 concurrent rewrites, partial progress enabled, and at most 10 partial commits. The default sort order is `eventtype ASC, cid ASC, sid ASC`. Customer-only partitioning adds `eventtime ASC` as the fourth sort key. Generation retains a small-file baseline for the subsequent sort rewrite.
 
 Generation creates the `benchmark_input` tag. The OSS control image runs a separate restoration job before and after every engine repetition. The compaction job restores on entry. For runner-managed successful runs it retains the compacted snapshot until both independent validators finish; the runner restores in `finally`. Failed jobs and standalone compaction jobs attempt their own restoration. Restoration uses `set_current_snapshot`. The baseline tag, `gc.enabled=false`, and absence of snapshot expiration/orphan cleanup retain the original input files.
 

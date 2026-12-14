@@ -32,12 +32,18 @@ diagnostics; performance reports come from dedicated benchmark environments.
 
 The intended direction is to support additional engines and benchmark scenarios,
 including larger analytical query suites, controlled regex stress tests, change
-data capture (CDC), and
-streaming. Broader workload and engine coverage remains planned; the
+data capture (CDC) pipelines, and additional
+streaming scenarios. Broader workload and engine coverage remains planned; the
 [SELECT benchmark proposals](docs/select-benchmark-proposals.md) outline a first
-step. New scenarios should define their own input, correctness checks, and
+step. The [CDC proposal](docs/cdc-benchmark-proposal.md) designs minute-by-minute
+OCSF event enrichment, updates and deletes. New scenarios should define their own
+input, correctness checks, and
 measurement boundaries while reusing the framework's configuration, deployment,
 and reporting capabilities where appropriate.
+
+The [local Structured Streaming CDC smoke](docs/structured-streaming-cdc.md)
+applies checkpointed OCSF inserts, updates and deletes to Iceberg v3 using
+merge-on-read deletion vectors, including a post-commit recovery test.
 
 The standalone [hardwoodsinglewriter benchmark](docs/hardwoodsinglewriter.md)
 compares single-threaded Hardwood and parquet-mr generation from one OCSF MAP
@@ -55,10 +61,13 @@ for compatibility; do not assume every profile is a version-matched comparison.
 | Create infrastructure in your own AWS account | [EKS guide](docs/eks.md) |
 | Run local Minikube smoke tests | [Minikube guide](docs/minikube.md) |
 | Run the GKE Standard MAP query benchmark | [GKE guide](docs/gke.md) |
+| Compare Trino SELECT queries on the same GKE input | [Trino guide](docs/trino.md) |
 | Use an existing Kubernetes cluster | [Kubernetes guide](docs/kubernetes.md) |
 | Choose an engine or build a custom image | [Engine guide](docs/engines.md) |
 | Configure Quanton and its separate operator | [Quanton guide](docs/quanton.md) |
 | Understand synthetic data and compaction | [Dataset and workload](docs/dataset.md) |
+| Find a query, its SQL, purpose and checks | [Query catalog](docs/query-catalog.md) |
+| Run the 53 queries across event layouts and join inputs | [Local lake analytics](docs/local-analytics.md) |
 | Review proposed read and regex benchmarks | [SELECT proposals](docs/select-benchmark-proposals.md) |
 | Select lightweight metrics or optional profiling | [Monitoring](docs/monitoring.md) |
 | Read, compare and export results | [Results](docs/results.md) |

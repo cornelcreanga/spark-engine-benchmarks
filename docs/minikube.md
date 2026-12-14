@@ -1,5 +1,9 @@
 # Minikube smoke testing
 
+For Q01–Q53 and the four-layout fixture, use the separate
+[local analytics launcher](local-analytics.md). It runs Spark directly in Docker
+and leaves this Minikube warehouse untouched.
+
 Use Minikube for smoke testing dataset generation, MAP/VARIANT conversion, SQL
 correctness and engine compatibility. Local timings are diagnostic and should not
 be published as engine performance comparisons. Generated logs, counters and
@@ -133,8 +137,8 @@ manufacture a residual case.
 After compaction the runner reads the footer of every active Variant Parquet file.
 It chooses an event-type scope and two populated real OCSF scalar keys:
 
-- Q09: a key with a physical `typed_value` in **every relevant file**.
-- Q10: a key with **no** physical `typed_value` in any relevant file.
+- Q06 primary count: a key with a physical `typed_value` in **every relevant file**.
+- Q06 secondary count: a key with **no** physical `typed_value` in any relevant file.
 
 The probe plans still project the whole Variant object before `try_variant_get`;
 physical shredding does not establish query-time field projection or predicate
@@ -146,16 +150,23 @@ extracted as that native type. The count is asserted independently of the result
 called fully shredded. `key-selection.json` records scope, keys, values and file
 coverage; `variant-footers.json` and `map-footers.json` contain physical schemas
 and compressed-byte breakdowns for metadata, residual/typed values, map keys/values,
-other columns and row lineage. These two queries
-use different logical keys and may differ in selectivity: compare map versus
-Variant within each query, not Q09 versus Q10 as an isolated shredding speedup.
+other columns and row lineage. Q06 evaluates both keys in one query and reports
+separate counts; its timing combines shredded/residual work. The keys can differ
+in selectivity, so this is not an isolated shredding speedup measurement.
 
 ## Query suite and timing
 
-Executable templates live in `sql/select/queries.json`: event summary, tenant
-investigation, process top-N, DNS distinct counts, network destinations, machine
-timeline, process/network correlation, activity windows, the two key searches,
-wide reads, one regex and a 25-rule regex bank.
+The **15 workloads** in [the registry](../sql/select/README.md) cover aggregation,
+top-N, exact distinct counts, join, window, combined attribute lookup, wide filtered
+read, regex, selective filter/count late attribute materialization, and a rare PowerShell regex hunt. The registry
+includes a brief query description and feature description for each workload.
+Q09/Q10 share a calibrated non-partition predicate; the latter consumes the entire
+MAP/VARIANT payload for surviving rows. Selectivity calibration runs outside timing.
+Native coverage and late materialization must be established from executed plans
+and scan metrics, rather than inferred from the query name.
+Q15 adds an independently verified zero-match event-ID predicate while projecting
+the complete MAP/VARIANT payload. It records file-bound overlap and rejects
+nonempty output; see the [query contract](../sql/select/README.md#zero-match-payload-materialization).
 
 Each query runs against both tables: one warm-up and two measured repetitions.
 No explicit DataFrame cache is populated; repeated runs warm OS/storage caches.
@@ -293,3 +304,12 @@ requires a separate workload and must not be presented as measured process telem
 
 Use `run --phase prepare --target-bytes 134217728` for the separate process-mix
 smoke test. Keep any generated diagnostics local under `build/`.
+
+Q11 is the [rare PowerShell hunt](../sql/select/README.md#rare-powershell-hunt-and-regex-contract).
+All regex fixtures are RE2/J-validated, while actual SQL regex backend coverage
+remains engine/version dependent. No threat strings are injected into retained data.
+
+The suite also includes **Q12** (five-minute `NOT EXISTS` anti-join), **Q13**
+(lateral MAP/VARIANT key expansion), and **Q14** (three-way process/DNS/network
+join after per-identity aggregation). See [query semantics](../sql/select/README.md#anti-join-attribute-expansion-and-multiway-join)
+for time boundaries, NULL handling, expansion cost and PID-reuse limitations.
