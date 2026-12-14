@@ -73,7 +73,7 @@ def main():
     parser.add_argument('--repetitions', type=int, choices=range(1,11), default=1)
     parser.add_argument('--query-ids', default='')
     parser.add_argument('--suite', action='append', choices=SUITES,
-                        help='Repeat to combine suites. Default is the original full 53 queries.')
+                        help='Repeat to combine suites. The default runs the full query registry.')
     parser.add_argument('--vectorized', action='store_true',
                         help='Request vectorized Iceberg reads. Check scan evidence for each case.')
     parser.add_argument('--trace-reads', action='store_true',

@@ -376,5 +376,23 @@
     "feature": "page-index-disjoint",
     "featureDescription": "Select two separated machine IDs in one customer with an IN predicate.",
     "sql": "SELECT count(*) n,sum(severity_id) severity FROM {table} WHERE eventtype='file_activity' AND cid={page_cid} AND sid IN ({page_sids})"
+  },
+  {
+    "id": "Q54",
+    "name": "unordered-limit",
+    "description": "Return any 100 events for the same customer and projection as Q19.",
+    "feature": "unordered-limit",
+    "featureDescription": "Check how much input the scan can avoid when no ordering is required.",
+    "sql": "SELECT eventtime,eventid,eventtype,severity_id FROM {table} WHERE cid={customer} LIMIT 100"
+  },
+  {
+    "id": "Q55",
+    "name": "domain-watchlist",
+    "description": "Find HTTP events matching a literal domain watchlist.",
+    "feature": "large-in-list",
+    "featureDescription": "Vary the number of distinct IN literals while keeping the matching events fixed.",
+    "sql": "SELECT eventid FROM {table} WHERE eventtype='http_activity' AND {domain} IN ({domain_list})",
+    "layouts": ["map", "nested"],
+    "listSizes": [10, 1000, 10000]
   }
 ]

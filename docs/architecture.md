@@ -118,7 +118,7 @@ uses `QueryMetrics` for lightweight counters and distributed result consumption;
 SQL definitions live under `sql/select/`. Retained sorted snapshots are SELECT
 inputs rather than being restored to small files before every query.
 
-`scripts/benchmarks/local-analytics.py` runs the [53-query analytics suite](local-analytics.md)
+`scripts/benchmarks/local-analytics.py` runs the [55-query analytics suite](local-analytics.md)
 in Docker. It builds ten Iceberg tables, validates the four event layouts and
 checks query results against a bounded Python reference. For Q49–Q53,
 `analytics_pages.py` inspects the Parquet indexes on the sorted MAP snapshot.

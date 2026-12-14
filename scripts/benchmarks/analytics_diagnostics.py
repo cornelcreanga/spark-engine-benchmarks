@@ -220,8 +220,9 @@ def write_csv(path, results):
     """Flat comparison table. Unavailable counters stay blank."""
     with path.open('w',newline='') as stream:
         writer = csv.writer(stream)
-        hit_fields = ['matches','matchingFiles','matchingMapPages','rowsInMatchingPages','valuePageBytes']
-        read_fields = ['calls','bytes','uniqueBytes','mapValuePagesTouched','mapValuePageBytes']
+        hit_fields = ['matches','matchingFiles','matchingMapPages','rowsInMatchingPages','valuePageBytes',
+                      'listSize','matchingDomains','sqlBytes','sqlCreationSeconds']
+        read_fields = ['files','calls','bytes','uniqueBytes','mapValuePagesTouched','mapValuePageBytes']
         tasks = ['inputBytes','executorCpuNs','shuffleReadBytes','shuffleWriteBytes',
                  'memoryBytesSpilled','diskBytesSpilled','maxTaskPeakExecutionMemoryBytes']
         writer.writerow(['label','outputRows','wallSeconds','columnarScans','totalScans',*hit_fields,

@@ -8,7 +8,7 @@ The additional stress experiments below remain proposals.
 The [distributed data lake benchmark roadmap](benchmark-roadmap.md) tracks
 query coverage gaps, dataset changes and experiments connecting reads to
 compaction and CDC. The [local analytics suite](local-analytics.md) extends
-the 15 queries below through Q53 on a new one-hour fixture.
+the 15 queries below through Q55 on a new one-hour fixture.
 
 ## Current query suite
 

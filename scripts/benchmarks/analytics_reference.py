@@ -51,6 +51,15 @@ def machine(e):
     return e.cid, e.sid
 
 
+def check_unordered_limit(eligible, rows):
+    """Accept any valid subset of the pinned customer's events, in any order."""
+    if rows is None or len(rows) != min(100, len(eligible)):
+        raise RuntimeError('Q54 wrong number of rows')
+    if len({r[1] for r in rows}) != len(rows) or not eligible.issuperset(rows):
+        raise RuntimeError('Q54 duplicate event or row outside the filtered input')
+    return dict(eligibleRows=len(eligible), validatedRows=len(rows), orderRequired=False)
+
+
 def peak(events):
     window = deque()
     total = maximum = 0
@@ -168,6 +177,10 @@ class Reference:
         tenant = [e for e in events if e.cid == customer]
         latest = sorted(sorted(tenant, key=lambda e: e.eventid), key=lambda e: e.eventtime, reverse=True)
         out[19] = [(e.eventtime, e.eventid, e.eventtype, e.severity_id) for e in latest[:100]]
+        if 'Q54' in app.choice['ids']:
+            self.eligible = {(e.eventtime, e.eventid, e.eventtype, e.severity_id) for e in tenant}
+        if 'Q55' in app.choice['ids']:
+            out[55] = [(e.eventid,) for e in http if e.domain in app.watchlist]
         out[20] = [(cid, len({e.eventid for e in rows}), len({e.sid for e in rows}))
                    for cid, rows in group(events, lambda e: e.cid).items()]
         out[21] = [(*key, peak(rows)) for key, rows in group(events, machine).items()]
@@ -252,8 +265,10 @@ class Reference:
             if n:
                 out[48].append((cid, n))
 
-    def check(self, qid, case, frame, output):
+    def check(self, qid, case, frame, output, collected=None):
         q = int(qid[1:])
+        if q == 54:
+            return check_unordered_limit(self.eligible, collected)
         if q == 29:
             return check_estimates(self.rates, output)
         key = (q, case) if (q, case) in self.expected else q
@@ -262,6 +277,6 @@ class Reference:
             self.hashes[key] = fingerprint(rows)
         if self.hashes[key] != list(map(str, output['fingerprint'])):
             raise RuntimeError(f"{qid} mismatch: expected {self.hashes[key]}, got {output['fingerprint']}")
-        if q in (2, 19, 22, 44, 46) and frame.collect() != rows:
+        if q in (2, 19, 22, 44, 46) and (collected if collected is not None else frame.collect()) != rows:
             raise RuntimeError(f'{qid} failed ordered comparison')
         return 'exact'

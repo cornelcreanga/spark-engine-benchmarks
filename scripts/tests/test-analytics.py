@@ -14,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 from analytics_pages import PAGE_IDS, page_parameters, select_pages
 from analytics_diagnostics import coverage, density_filters, page_geometry, sweep_ranges, trace_summary
 from analytics_suites import SUITES, selection
-from analytics_queries import Queries, cases, join_evidence, suite
+from analytics_queries import Queries, cases, domain_lists, join_evidence, suite
 from analytics_reference import Reference, check_estimates, fingerprint
 from analytics_tables import LAYOUTS, Tables, VERSION, NAMES
 from trino_pages import COUNTER, check_pair, scan_metrics, trino
@@ -25,18 +25,27 @@ spec.loader.exec_module(shared)
 ASSETS = ROOT/'sql/select'
 
 
+def case_parameters():
+    params = {k:k for k in LAYOUTS}
+    params['wide_fields'] = ','.join('c'+str(i) for i in range(205)) + ',digest(e,a)'
+    for size in (10, 1000, 10000):
+        params[f'domains_{size}'] = f'list_{size}'
+    return params
+
+
 class AnalyticsTest(unittest.TestCase):
     def test_suites(self):
         counts = {}
         for q in suite(ASSETS):
-            params = {k:k for k in LAYOUTS}
-            params['wide_fields'] = ','.join('c'+str(i) for i in range(205))
-            counts[q['id']] = len(list(cases(q, params, shared)))
+            counts[q['id']] = len(list(cases(q, case_parameters(), shared)))
         self.assertEqual(selection(None,'')['ids'],list(counts))
         for name,ids in SUITES.items():
             self.assertEqual(selection([name],'')['ids'],list(ids))
         self.assertEqual(len(SUITES['smoke']), 10)
         self.assertEqual(len(SUITES['core']), 25)
+        self.assertIn('Q54', SUITES['core'])
+        self.assertNotIn('Q46', SUITES['core'])
+        self.assertIn('Q46', SUITES['distributed'])
         self.assertEqual(sum(counts[q] for q in SUITES['core']),44)
         combined = selection(['core','page-index'],'')
         self.assertEqual(sum(counts[q] for q in combined['ids']),49)
@@ -94,12 +103,11 @@ class AnalyticsTest(unittest.TestCase):
 
     def test_cases(self):
         queries = suite(ASSETS)
-        self.assertEqual(len({q['feature'] for q in queries}), 53)
-        params = {k: k for k in LAYOUTS}
-        params['wide_fields'] = ','.join('c'+str(i) for i in range(205)) + ',digest(e,a)'
+        self.assertEqual(len({q['feature'] for q in queries}), 55)
+        params = case_parameters()
         rendered = {(q['id'], layout, case): values for q in queries
                     for layout, case, sql, values in cases(q, params, shared)}
-        self.assertEqual(len(rendered), 90)
+        self.assertEqual(len(rendered), 97)
         for width in (2, 20, 200):
             self.assertEqual(len(rendered['Q18','map',str(width)]['projection'].split(',')), width)
         self.assertEqual(rendered['Q18','map','all']['projection'], params['wide_fields'])
@@ -116,10 +124,56 @@ class AnalyticsTest(unittest.TestCase):
     def test_reject_invalid_selection(self):
         runner = Queries()
         runner.assets = ASSETS
-        for ids in ('Q00', 'Q40,Q40', 'Q54', 'Q35,'):
+        for ids in ('Q00', 'Q40,Q40', 'Q56', 'Q35,'):
             runner.args = SimpleNamespace(query_ids=ids)
             with self.assertRaises(ValueError):
                 runner.selected()
+
+    def test_limit_validates_the_measured_subset(self):
+        queries = {q['id']:q for q in suite(ASSETS)}
+        self.assertEqual(queries['Q54']['sql'], queries['Q19']['sql'].replace(
+            ' ORDER BY eventtime DESC,eventid ASC', ''))
+        self.assertNotIn('ORDER BY', queries['Q54']['sql'])
+        ref = Reference.__new__(Reference)
+        rows = [(datetime(2026,1,1), str(i), 'http_activity', 3) for i in range(110)]
+        ref.eligible = set(rows)
+        def verify(sample):
+            # No frame is available to run the query again.
+            return ref.check('Q54','base',None,dict(fingerprint=fingerprint(sample)),sample)
+        for sample in (rows[:100], rows[10:][::-1]):
+            self.assertEqual(verify(sample)['validatedRows'], 100)
+        for bad in (rows[:99], rows[:101], rows[:99]+rows[:1],
+                    rows[:99]+[(*rows[99][:3],0)], rows[:99]+[(rows[0][0],'outside','http_activity',3)]):
+            with self.assertRaisesRegex(RuntimeError,'Q54'):
+                verify(bad)
+        for n in (0, 7):
+            ref.eligible = set(rows[:n])
+            self.assertEqual(verify(rows[:n])['validatedRows'], n)
+
+    def test_watchlist_stable_hits_and_sql(self):
+        query = next(q for q in suite(ASSETS) if q['id'] == 'Q55')
+        present = [f'd{i}.example' for i in range(1,80,2)]
+        domains = present + present[:3] + [None]
+        lists = domain_lists(domains, query['listSizes'])
+        self.assertEqual(list(lists), [10,1000,10000])
+        self.assertEqual(lists, domain_lists(reversed(domains), query['listSizes']))
+        params = case_parameters()
+        for size, names in lists.items():
+            self.assertEqual(len(names), size)
+            self.assertEqual(len(set(names)), size)
+            self.assertEqual(set(names).intersection(present), set(lists[10]))
+            params[f'domains_{size}'] = ','.join(map(shared.literal, names))
+        statements = list(cases(query,params,shared))
+        self.assertEqual(len(statements), 6)
+        for layout, case, template, values in statements:
+            sql = template.format(**values)
+            self.assertIn("eventtype='http_activity'",sql)
+            self.assertIn('http.domain IN (' if layout == 'nested' else
+                          "element_at(attributes,'http_request.url.domain') IN (",sql)
+            self.assertEqual(sql.count('.example\''), int(case[3:]))
+        for sizes in ([10], [2,2], [3,2], [0,10]):
+            with self.assertRaises(ValueError):
+                domain_lists(present[:10], sizes)
 
     def test_page_predicates(self):
         events = [SimpleNamespace(cid='customer', sid=sid, eventtype='file_activity',

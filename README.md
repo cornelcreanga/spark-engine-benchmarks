@@ -67,7 +67,7 @@ for compatibility; do not assume every profile is a version-matched comparison.
 | Configure Quanton and its separate operator | [Quanton guide](docs/quanton.md) |
 | Understand synthetic data and compaction | [Dataset and workload](docs/dataset.md) |
 | Find a query, its SQL, purpose and checks | [Query catalog](docs/query-catalog.md) |
-| Run the 53 queries across event layouts and join inputs | [Local lake analytics](docs/local-analytics.md) |
+| Run the 55 queries across event layouts and join inputs | [Local lake analytics](docs/local-analytics.md) |
 | Review proposed read and regex benchmarks | [SELECT proposals](docs/select-benchmark-proposals.md) |
 | Select lightweight metrics or optional profiling | [Monitoring](docs/monitoring.md) |
 | Read, compare and export results | [Results](docs/results.md) |

@@ -3,7 +3,7 @@
 The [query catalog](query-catalog.md) explains what each query returns, why
 it is included, which queries to compare and what to inspect in the results.
 
-Run **53 queries in 90 cases** over one hour of synthetic OCSF events. The suite
+Run **55 queries in 97 cases** over one hour of synthetic OCSF events. The suite
 checks the data model, joins and SQL results on local Spark 4.1.4 and Iceberg
 1.12.0. It uses a fresh Hadoop catalog inside a local Docker volume mount.
 The existing [Minikube prototype](minikube.md) and its 15-query registry remain
@@ -52,7 +52,13 @@ python3 scripts/benchmarks/local-analytics.py --phase queries --output build/ana
 | `nested` | 10 | 52 | Compare four representations, including one leaf vs the full HTTP object and header names vs full headers |
 | `storage` | 3 | 19 | Metadata, point lookups, projection width, Bloom and dictionary controls |
 | `distributed` | 18 | 18 | Inspect join plans, exchanges, shuffle and spill using the local Spark runner |
-| `full` | 53 | 90 | Original registry including all existing cases. Default when no selection is given |
+| `full` | 55 | 97 | All standard cases. Default when no selection is given |
+
+Q54 replaces Q46 in `core` so the routine selection stays at 25 IDs. Use
+`distributed` or `full` for Q46's complete ordering across partitions. Its
+shuffle, spill and full output consumption can dominate a large run. Q55
+adds six cases to `full` and can also run by ID. Compare saved selections
+before comparing timings with an earlier version of `core`.
 
 Repeat `--suite` to combine selections. Each existing case runs once per
 repetition, even when two suites share an ID. Only named diagnostic suites add
@@ -64,7 +70,7 @@ See the [exact selections](../scripts/benchmarks/analytics_suites.py).
 python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
   --suite core --suite page-index --trino-page-index --repetitions 2
 
-# All 53 IDs and 52 additional diagnostic cases, for 142 Spark cases per repetition.
+# All 55 IDs and 52 additional diagnostic cases, for 149 Spark cases per repetition.
 python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
   --suite full --suite selective-decoding --suite nested --suite storage --trace-reads
 ```
@@ -158,7 +164,7 @@ groups, so file ranges may overlap.
 ### 5. Exercise the query suite
 
 The launcher combines [Q01–Q15](../sql/select/queries.json) with
-[Q16–Q53](../sql/select/analytics-v1.json). The original queries run on MAP.
+[Q16–Q55](../sql/select/analytics-v1.json). The original queries run on MAP.
 Q06 and Q13 use two observed HTTP keys. The inherited template names
 `shredded` and `residual` have no physical significance here.
 
@@ -172,6 +178,36 @@ Q06 and Q13 use two observed HTTP keys. The inherited template names
 | Q35–Q44 | All four layouts for leaf reads, predicates, array membership, higher-order functions, explosion, mixed fields, dictionary join and URL ranking |
 | Q45–Q48 | Conditional byte sums, complete ordered output, overlapping union with deduplication and a correlated scalar subquery |
 | Q49–Q53 | Parquet page skipping for sorted filters, MAP reads, an unsorted control and disjoint machine IDs |
+| Q54 | Customer filter and unordered `LIMIT 100`, paired with Q19 |
+| Q55 | Literal HTTP domain lists of 10, 1,000 and 10,000 entries on MAP and NESTED |
+
+## Early stopping and domain watchlists
+
+Use the prepared local fixture to compare the two limit plans and both
+watchlist representations.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
+  --query-ids Q19,Q54,Q55 --trace-reads --repetitions 2
+```
+
+Q19 and Q54 use the same customer, four columns and limit. Q19 requires
+the latest events. Q54 can finish as soon as it finds 100 qualifying rows.
+Inspect the physical plans, `localFiles` and `localBytes`. A limit on output
+alone does not establish that the reader stopped early. All Q19 and Q54 cases
+use a terminal Spark collect and hash the bounded result in Python inside
+the timer. The reference checks those exact rows outside the timer. Q54
+requires exactly `min(100, eligible rows)` distinct qualifying events. Its fingerprint may differ across executions.
+
+Q55 selects ten observed HTTP domains in a deterministic hash order and
+adds distinct domains verified absent from the pinned HTTP input. It interleaves
+hits and misses and uses the same literal list in both layouts. The six cases
+must produce the same event IDs. `domain-list-selection.json` records the
+matching domains and row counts. Use `diagnostics.csv` to compare `listSize`,
+`sqlBytes`, `sqlCreationSeconds`, executor CPU and stream bytes. The creation
+interval covers the call to `spark.sql`, including Python-to-JVM overhead.
+It is part of wall time and can exclude deferred planning. Look for `IN` or
+`INSET` in the filter and inspect the scan separately for pushed predicates.
 
 ## Parquet page indexes
 
@@ -186,7 +222,7 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/pages \
 ```
 
 Add `--phase queries` to reuse this prepared warehouse. Omit `--query-ids`
-to run all 90 Spark cases before the five Trino comparisons. The standard
+to run all 97 Spark cases before the five Trino comparisons. The standard
 Spark run includes the five queries and file checks. The extra Trino step
 requires `--trino-page-index`.
 
@@ -233,11 +269,12 @@ requires a separate measurement.
 - Under each run, inspect `status.json`, `summary.json`, `query-validation.json`,
   rendered SQL, plans, calibrated parameters, per-case output and
   `executions.jsonl`. Check the status as well as the number of validated cases.
-  Two repetitions of the original full suite produce 180 Spark query executions.
+  Two repetitions of the full suite produce 194 Spark query executions.
   `suite-selection.json` records the selection. `diagnostics.csv` gives one row
   per execution. `diagnostics.json` includes the scan schemas and task counters.
 - A bounded Python calculation reads the pinned MAP and join inputs and checks
-  the result counts and two sums of SHA-256 halves. It shares the canonical
+  the result counts and two sums of SHA-256 halves for deterministic cases.
+  Q54 checks the size, IDs and values of the returned subset. The reference shares the canonical
   opaque attribute digest with Spark. These fingerprints are probabilistic.
   Ordered queries also compare complete ordered rows outside timing. Q29 allows
   10% count error (at least one machine) and a p95 rank within two percentage

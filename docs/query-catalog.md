@@ -1,6 +1,6 @@
 # Lake analytics query catalog
 
-**53 query IDs · 90 standard cases · 52 additional diagnostic cases**
+**55 query IDs · 97 standard cases · 52 additional diagnostic cases**
 
 Use this guide to choose a workload, understand its result and decide what
 evidence would support an optimization claim. Each entry includes three
@@ -17,11 +17,14 @@ questions to investigate, a measured example and the SQL template. Query IDs sta
 | [Complex data](#complex-data) | [Q35](#q35-http-leaf-and-nested-field-pruning) · [Q36](#q36-http-domain-filter) · [Q37](#q37-category-membership) · [Q38](#q38-filter-and-transform-header-arrays) · [Q39](#q39-expand-and-group-http-headers) · [Q40](#q40-reduce-headers-inside-each-event) · [Q41](#q41-group-by-domain-and-user-agent) · [Q42](#q42-selective-http-payload-retrieval) · [Q43](#q43-join-expanded-headers-to-known-domains) · [Q44](#q44-domains-with-the-most-distinct-urls) |
 | [Ordering and set operations](#ordering-and-set-operations) | [Q45](#q45-network-byte-totals) · [Q46](#q46-global-event-ordering) · [Q47](#q47-deduplicate-overlapping-event-sets) · [Q48](#q48-http-latency-above-each-customers-average) |
 | [Parquet page indexes](#parquet-page-indexes) | [Q49](#q49-file-activity-for-one-busy-machine) · [Q50](#q50-narrow-time-interval-on-the-same-machine) · [Q51](#q51-full-map-for-the-time-interval) · [Q52](#q52-equal-selectivity-on-unsorted-ids) · [Q53](#q53-disjoint-machine-ids) |
+| [Limits and watchlists](#limits-and-watchlists) | [Q54](#q54-any-100-events-for-a-customer) · [Q55](#q55-large-domain-watchlists) |
 
 ## Choose a comparison
 
 | Question | Run together | What to hold constant |
 |---|---|---|
+| Can the reader stop after finding enough rows? | [Q54](#q54-any-100-events-for-a-customer) and [Q19](#q19-latest-events-for-a-customer) | Use their four-field cases with the same customer and limit. Only Q19 requires the latest events. |
+| How much does a long literal list cost? | [Q55](#q55-large-domain-watchlists) at three list sizes | Keep the ten matching domains fixed. Compare sizes within each layout before comparing layouts. |
 | Does the reader avoid fetching rejected payloads? | [Q09](#q09-selective-count-without-a-payload) and [Q10](#q10-payloads-for-the-selective-count), then [Q15](#q15-absent-event-with-a-wide-payload) | First use the same predicate. Treat the absent ID as a separate test. |
 | How expensive is a wider row? | [Q07](#q07-wide-customer-read), [Q18](#q18-projection-width) and [Q19](#q19-latest-events-for-a-customer) | Compare widths inside each fixed row set. Use identical ordered winners for Top N. |
 | Do aligned buckets save a shuffle? | [Q25](#q25-event-enrichment-by-id) and [Q32](#q32-join-with-aligned-event-id-buckets) | Match the result and count event-ID exchanges separately from final aggregation. |
@@ -57,9 +60,9 @@ values and plans when data volume, layout or engine changes.
 ### Running and comparing cases
 
 - **Suites.** Every ID belongs to `full`. Each entry lists the other [named suites](local-analytics.md#choose-a-suite) that select it. `core` contains 25 IDs and 44 standard cases. Adding `page-index` gives 30 IDs and 49 cases. Only the corresponding diagnostic suite activates its extra variants.
-- **SQL.** Expand a query to see its Spark template from [Q01–Q15](../sql/select/queries.json) or [Q16–Q53](../sql/select/analytics-v1.json). Braces mark substitutions. The launcher supplies pinned table references, fields, expressions and quoted literals. Use the rendered `Qxx-layout-case.sql` files for a particular run.
+- **SQL.** Expand a query to see its Spark template from [Q01–Q15](../sql/select/queries.json) or [Q16–Q55](../sql/select/analytics-v1.json). Braces mark substitutions. The launcher supplies pinned table references, fields, expressions and quoted literals. Use the rendered `Qxx-layout-case.sql` files for a particular run.
 - **Input.** The [ten tables](../sql/schema/analytics-v1.sql) cover one hour of synthetic OCSF events. Event tables use customer buckets and sort by `eventtype, cid, sid, eventtime`. The local fixture has two buckets. The larger profiles use 50. The default customer owns the busiest machine. The common time window covers the first ten minutes, excluding the end.
-- **Correctness.** Start with `status.json` and `query-validation.json`. Compare fingerprints only when the projected values are identical. Ordered queries have an additional order check. Q29 uses explicit error tolerances. An aggregate can emit one output row even when zero input rows matched.
+- **Correctness.** Start with `status.json` and `query-validation.json`. Compare fingerprints only when the projected values are identical. Ordered queries have an additional order check. Q29 uses explicit error tolerances. Q54 checks each returned row because different subsets can be valid. An aggregate can emit one output row even when zero input rows matched.
 - **Performance.** Use `diagnostics.csv` for per-execution metrics, `diagnostics.json` for read schemas and `*.plan.txt` for physical operators. Timings include consuming and hashing all results. Task input, local stream bytes and engine-specific counters have different scopes. Optional `--trace-reads` records byte ranges. Page contact cannot establish which individual values were decoded.
 
 [Controlled comparisons](#controlled-comparisons) · [Run the queries](#run-the-queries) · [Measurement guide](reader-diagnostics.md)
@@ -708,7 +711,7 @@ Return the 100 latest events for the customer of the busiest machine. The base c
 
 **What are we looking for?**
 
-- **Can the engine choose the latest 100 using a bounded Top N operator?** Check whether each task keeps a bounded candidate list before the final merge.
+- **Can the engine choose the latest 100 using a bounded Top N operator?** Check whether each task keeps a bounded candidate list before the final merge. Compare the files read with [Q54](#q54-any-100-events-for-a-customer), which can stop after any 100 matches.
 - **When is the wide payload fetched?** Compare pages containing the winning IDs with pages touched by the wide scan. A bounded sort can still receive fully materialized rows.
 - **Do the two-field, four-field and full projections return the same ordered IDs?** Check descending timestamps with ascending IDs on ties. Different projections need separate fingerprints.
 
@@ -1560,11 +1563,11 @@ GROUP BY cid;
 
 ### Q46 Global event ordering
 
-`core` · `distributed` · 1 standard case
+`distributed` · 1 standard case
 
 Return event time, ID, customer and machine for every event, ordered by time and then ID.
 
-**Purpose** — Measure the cost of a complete distributed sort with full output consumption.
+**Purpose** — Model a chronological export across all customers. The input is sorted by event type, customer and machine before time. This forces the engine to establish a new global order. Use this stress test to study range partitioning, shuffle and spill. For interactive previews use [Q54](#q54-any-100-events-for-a-customer) or [Q19](#q19-latest-events-for-a-customer).
 
 **What are we looking for?**
 
@@ -1819,6 +1822,75 @@ WHERE eventtype = 'file_activity'
 
 </details>
 
+## Limits and watchlists
+
+### Q54 Any 100 events for a customer
+
+`core` · 1 standard case
+
+Show a preview of one customer's events. Any 100 qualifying events are valid, in any order.
+
+**Purpose** — Find out whether the engine stops reading once it has enough matches. [Q19](#q19-latest-events-for-a-customer) has the same predicate, projection and limit but requires the latest events.
+
+**What are we looking for?**
+
+- **How much input did the limit save?** Look for `CollectLimit` and compare the files and stream bytes with Q19. A limit can cap the result even when every file was read.
+- **Can tasks finish early?** Check whether enough matches occur in the first files opened. Prefetching, parallel scans and sparse matches can reduce the savings. A low row count by itself says little about I/O.
+- **Is this a valid preview?** Check exactly `min(100, eligible rows)` distinct event IDs and all four values against the customer's rows in the pinned snapshot. Use the rows from the timed action. Another run may legally choose a different subset.
+
+**Local example** — Of 2,524 qualifying events, Spark returned 100 after touching one file. Q19 used `TakeOrderedAndProject` and touched three. Both runs of each query produced the same read totals.
+
+| Customer preview | Returned rows | Files touched | Local stream bytes |
+|---|---:|---:|---:|
+| Q54 any matches | 100 | 1 | 115,999 |
+| Q19 latest matches | 100 | 3 | 361,693 |
+
+<details>
+<summary>SQL template</summary>
+
+```sql
+SELECT eventtime, eventid, eventtype, severity_id
+FROM {table}
+WHERE cid = {customer}
+LIMIT 100;
+```
+
+</details>
+
+### Q55 Large domain watchlists
+
+`full` · 6 standard cases
+
+Find HTTP event IDs whose domain appears in a literal `IN` list. Run 10, 1,000 and 10,000 distinct domains against both MAP and the typed NESTED domain.
+
+**Purpose** — Isolate the cost of a growing watchlist from changes in the number of matches. The same ten observed domains appear in every list. The extra entries are absent from this snapshot's HTTP traffic.
+
+**What are we looking for?**
+
+- **How expensive is submitting a large statement?** Compare `sqlBytes`, `sqlCreationSeconds` and total wall time within one layout. The creation interval includes the call across the Python and JVM boundary. Some planning can still happen afterwards.
+- **How does the engine evaluate membership?** Inspect the filter for `IN` or `INSET`, then check which predicates reached the scan. Compare executor CPU and bytes at the same list size. A set lookup can still require reading an entire MAP.
+- **Do all six cases agree?** Compare event-ID fingerprints and the independently calculated count. Check `domain-list-selection.json` for the ten matching domains. Matching counts alone can hide a change in which events were returned.
+
+**Local example** — All six cases returned the same 78 of 1,200 HTTP events. Spark switched to `INSET` for both larger lists. Stream bytes stayed at 12,206,267 for MAP and 217,165 for NESTED across all sizes. The SQL grew considerably even though the read volume stayed constant within each layout.
+
+| Distinct literals | Spark filter | MAP SQL bytes | NESTED SQL bytes | Matching events |
+|---|---|---:|---:|---:|
+| 10 | `IN` | 494 | 438 | 78 |
+| 1,000 | `INSET` | 15,461 | 15,405 | 78 |
+| 10,000 | `INSET` | 159,706 | 159,650 | 78 |
+
+<details>
+<summary>SQL template</summary>
+
+```sql
+SELECT eventid
+FROM {table}
+WHERE eventtype = 'http_activity'
+  AND {domain} IN ({domain_list});
+```
+
+</details>
+
 ## Reading the SQL templates
 
 | Placeholder | How the local runner fills it |
@@ -1828,6 +1900,7 @@ WHERE eventtype = 'file_activity'
 | `{wide_fields}`, `{projection}`, `{attribute_payload}` | All fields, a chosen prefix of the field list, or the expression that consumes and hashes the payload. |
 | `{late_predicate}`, `{zero_match_predicate}` | An observed activity/severity pair or an absent ID verified on the pinned data. |
 | `{domain}`, `{agent}`, `{url}`, `{categories}`, `{headers}` | A layout-specific column, path or JSON extraction for the same HTTP value. |
+| `{domain_list}` | The quoted domain literals for one Q55 size. Each layout uses the same lists. See [watchlist calibration](local-analytics.md#early-stopping-and-domain-watchlists). |
 | `{page_cid}`, `{page_sid}`, `{page_sids}`, `{page_start}`, `{page_end}`, `{page_low}`, `{page_high}` | Customer, machine, machine list, time bounds and the equally selective ID interval from `page-index-selection.json`. |
 
 For the remaining expressions and literals, check `parameters.json`, the
@@ -1837,7 +1910,7 @@ placeholders. All four representations of Q35–Q44 share a template.
 
 ## Controlled comparisons
 
-These 52 cases supplement the 90 standard cases. They are generated from
+These 52 cases supplement the 97 standard cases. They are generated from
 [reader variants](../scripts/benchmarks/analytics_diagnostics.py) and
 [storage controls](../scripts/benchmarks/analytics_storage.py). All cases
 use a checked reference. Each repetition executes the selected cases again.
@@ -1883,7 +1956,7 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/catalog \
   --phase queries --suite full --suite selective-decoding --suite nested --suite storage
 ```
 
-The second command runs all 142 Spark cases once. Add `--trace-reads` for a
+The second command runs all 149 Spark cases once. Add `--trace-reads` for a
 separate diagnostic run. A single ID such as `--query-ids Q35` selects its
 standard cases only. Each invocation writes a fresh `run-*/` directory.
 See [local setup](local-analytics.md#run-locally) and the

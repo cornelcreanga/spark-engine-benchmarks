@@ -26,7 +26,9 @@ scan's `columnar` flag and read schema to see which plans changed. Direct
 Parquet and Iceberg reads have separate settings. Trino off/on execution
 remains specific to [Q49–Q53](local-analytics.md#parquet-page-indexes).
 
-Every case gets rendered SQL, an executed plan and a checked fingerprint.
+Every case gets rendered SQL, an executed plan and a fingerprint.
+[Q54](query-catalog.md#q54-any-100-events-for-a-customer) validates the actual
+subset returned by the timed action. Different runs may choose different events.
 Preparation, calibration, file inspection and validation are outside the timed
 SQL and result sink. Returning wider rows increases the cost of the sink.
 For wide reads the existing digest consumes the complete MAP. The reference
@@ -131,8 +133,12 @@ Iceberg tables stay unchanged. Filter presence alone cannot establish reader use
 ## Local validation on 14 December 2026
 
 Spark 4.1.4 with Iceberg 1.12.0, ZSTD and Iceberg vectorization disabled
-validated all 142 cases twice using the same tagged 10,000-event fixture.
+validated the original 142 cases twice using the same tagged 10,000-event fixture.
 All 180 original fingerprints agreed with the previous untraced full run.
+A later traced run validated all 149 cases after adding Q54 and Q55. All
+142 shared cases matched the earlier fingerprints and stream totals.
+[Q54 and Q55](query-catalog.md#limits-and-watchlists) also passed two targeted
+repetitions alongside Q19 and Q46.
 The following local stream counts repeated exactly. Bytes include metadata
 and all projected columns. The page columns refer only to MAP values.
 

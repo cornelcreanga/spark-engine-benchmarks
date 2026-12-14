@@ -1,4 +1,4 @@
-"""Stable selections from the 53-query registry and opt-in diagnostic variants."""
+"""Stable selections from the analytics registry and opt-in diagnostic variants."""
 from analytics_pages import PAGE_IDS
 
 
@@ -9,13 +9,13 @@ def ids(*numbers):
 SUITES = {
     'smoke': ids(1, 8, 10, 16, 19, 23, 25, 36, 39, 49),
     'core': ids(1, 2, 8, 9, 10, 12, 13, 15, 16, 17, 18, 20, 21, 23, 24, 25, 26, 29,
-                32, 34, 36, 38, 39, 42, 46),
+                32, 34, 36, 38, 39, 42, 54),
     'page-index': PAGE_IDS,
     'selective-decoding': ids(8, 9, 10, 15, 17, 19, 51, 52),
     'nested': ids(*range(35, 45)),
     'storage': ids(16, 17, 18),
     'distributed': ids(5, 20, 21, *range(23, 35), 46, 47, 48),
-    'full': ids(*range(1, 54)),
+    'full': ids(*range(1, 56)),
 }
 DIAGNOSTICS = ('selective-decoding', 'nested', 'storage')
 
