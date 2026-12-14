@@ -86,6 +86,13 @@ tasks.register('verifyIntegration') {
 tasks.named('check') { dependsOn 'verifyUnit' }
 
 project(':dataset-generator') {
+    tasks.register('verifyAnalytics', JavaExec) {
+        dependsOn testClasses
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'dev.sparkbench.dataset.AnalyticsEventsSelfTest'
+        workingDir = rootDir
+        maxHeapSize = '1g'
+    }
     tasks.register('verifyDataset', JavaExec) {
         dependsOn testClasses
         classpath = sourceSets.test.runtimeClasspath
@@ -93,6 +100,7 @@ project(':dataset-generator') {
         workingDir = rootDir
     }
 }
+tasks.named('verifyUnit') { dependsOn ':dataset-generator:verifyAnalytics' }
 
 tasks.named('verifyIntegration') {
     dependsOn ':dataset-generator:verifyDataset'

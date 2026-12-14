@@ -196,9 +196,7 @@ public final class Compaction {
                 + ", strategy => "
                 + Config.literal(strategy)
                 + (strategy.equals("sort")
-                        // Partitions share several classes per eventtype bucket.
-                        ? ", sort_order => 'eventtype ASC NULLS FIRST, cid ASC NULLS FIRST,"
-                                + " sid ASC NULLS FIRST'"
+                        ? ", sort_order => " + Config.literal(c.eventSortOrder())
                         : "")
                 + ", options => map("
                 + options

@@ -47,8 +47,10 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
     private final Archetype[] archetypes;
     private final long seed, hourStart;
     private final double sessionsPerMachine;
+    private final AnalyticsEvents analytics;
 
     public CalibratedEvents(Config c) {
+        analytics = AnalyticsEvents.enabled(c) ? new AnalyticsEvents(c) : null;
         rows = new OcsfEvents(c);
         powershell = new PowerShellTexts(c);
         try {
@@ -65,8 +67,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
         seed = c.number("dataset.seed");
         hourStart = Instant.parse(c.get("dataset.hour")).toEpochMilli();
         long machines = c.number("dataset.customers") * c.number("dataset.systemsPerCustomer");
-        double rowsPerSession =
-                Arrays.stream(archetypes).mapToDouble(a -> a.rowsPerSession).average().orElse(1);
+        double rowsPerSession = rowsPerSession();
         // Only parent-pool sizing depends on this estimate; the byte target still sets the size.
         sessionsPerMachine =
                 Double.parseDouble(
@@ -81,6 +82,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
 
     /** Expected rows per session, averaged over archetypes. */
     double rowsPerSession() {
+        if (analytics != null) return 1000.0 / 64;
         return Arrays.stream(archetypes).mapToDouble(a -> a.rowsPerSession).average().orElse(1);
     }
 
@@ -425,6 +427,27 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
         processFields(launch, "actor.process.", parent);
         osFields(launch, p);
         launch.put("actor.user.name", machine.username());
+        if (analytics != null) {
+            long first = hourStart + (start - hourStart) * 59 / 60;
+            launch.put("actor.user.uid", AnalyticsEvents.user(machine));
+            launch.put("process.uid", machine.eventId().toString());
+            launch.put("actor.process.uid", new UUID(parentSeed, OcsfCatalog.mix(parentSeed)).toString());
+            Row initial = row(s, 0, machine, first, OcsfCatalog.INSTANCE.byName("process_activity"), 1, launch);
+            out.add(initial);
+            analytics.emit(index, s, machine, initial.getString(0), (name, activity, fields, offset) -> {
+                if (name.equals("process_activity")) fields.putAll(launch);
+                else {
+                    processFields(fields, "actor.process.", proc);
+                    fields.put("actor.process.uid", machine.eventId().toString());
+                    osFields(fields, p);
+                    if (name.equals("file_activity") || name.equals("module_activity") || name.equals("authentication"))
+                        caused(fields, a, name, OcsfCatalog.mix(s + out.size()), machine);
+                }
+                out.add(row(s, out.size(), machine, first + offset,
+                        OcsfCatalog.INSTANCE.byName(name), activity, fields));
+            });
+            return out;
+        }
         out.add(row(s, 0, machine, start, OcsfCatalog.INSTANCE.byName("process_activity"), 1, launch));
 
         long lifetime = Math.round(Math.exp(a.lifetimeMu + a.lifetimeSigma * normal(unit(s ^ 0x6c696665L))));
@@ -463,6 +486,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
                         (OcsfCatalog.mix(rowSeed) & 0x3fffffffffffffffL) | 0x8000000000000000L),
                 Instant.ofEpochMilli(time), machine.customerId(), machine.systemId(),
                 machine.hostname(), machine.username());
+        if (analytics != null) overrides.put("metadata.tenant_uid", machine.customerId());
         return rows.build(rowSeed, identity, cls, activity, overrides);
     }
 
@@ -547,6 +571,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
      * probabilities). Ties keep catalogue order.
      */
     static List<OcsfCatalog.Promoted> promoted(Config c, int n) {
+        if (AnalyticsEvents.enabled(c)) return AnalyticsEvents.promoted(n);
         return RANKINGS.computeIfAbsent(
                 Config.sha256(c.get(Config.CALIBRATION_JSON)) + ":" + n + ":"
                         + c.get("dataset.ocsf.optionalFieldProbability") + ":"

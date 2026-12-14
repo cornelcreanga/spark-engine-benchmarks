@@ -1,0 +1,380 @@
+[
+  {
+    "id": "Q16",
+    "name": "scan-cost",
+    "description": "Count all events and separately sum two scalar fields.",
+    "feature": "scan-cost",
+    "featureDescription": "Count all events and separately sum two scalar fields.",
+    "sql": "SELECT count(*) events FROM {table}",
+    "variants": {
+      "numeric": "SELECT sum(activity_id) activity_sum,sum(severity_id) severity_sum FROM {table}"
+    }
+  },
+  {
+    "id": "Q17",
+    "name": "point-lookup",
+    "description": "Read one known event, adding customer, class and machine predicates in stages.",
+    "feature": "point-lookup",
+    "featureDescription": "Read one known event, adding customer, class and machine predicates in stages.",
+    "sql": "SELECT eventid,{attribute_payload} payload FROM {table} WHERE eventid={id}",
+    "suffixes": {
+      "tenant": " AND cid={cid}",
+      "kind": " AND cid={cid} AND eventtype={kind}",
+      "machine": " AND cid={cid} AND eventtype={kind} AND sid={sid}"
+    }
+  },
+  {
+    "id": "Q18",
+    "name": "projection-width",
+    "description": "Read the Q07 interval with 2, 20, 200 and all fields.",
+    "feature": "projection-width",
+    "featureDescription": "Read the Q07 interval with 2, 20, 200 and all fields.",
+    "sql": "SELECT {projection} FROM {table} WHERE cid={customer} AND eventtime>=TIMESTAMP {start} AND eventtime<TIMESTAMP {end}",
+    "widths": [
+      2,
+      20,
+      200,
+      "all"
+    ]
+  },
+  {
+    "id": "Q19",
+    "name": "latest-events",
+    "description": "Return the latest 100 events for a customer with deterministic ties.",
+    "feature": "latest-events",
+    "featureDescription": "Return the latest 100 events for a customer with deterministic ties.",
+    "sql": "SELECT eventtime,eventid,eventtype,severity_id FROM {table} WHERE cid={customer} ORDER BY eventtime DESC,eventid ASC LIMIT 100"
+  },
+  {
+    "id": "Q20",
+    "name": "multiple-distinct",
+    "description": "Compare event and machine cardinalities within tenants.",
+    "feature": "multiple-distinct",
+    "featureDescription": "Compare event and machine cardinalities within tenants.",
+    "sql": "SELECT cid,count(DISTINCT eventid) events,count(DISTINCT sid) machines FROM {table} GROUP BY cid"
+  },
+  {
+    "id": "Q21",
+    "name": "rolling-window",
+    "description": "Find peak high-severity counts across the last 100 events per machine.",
+    "feature": "rolling-window",
+    "featureDescription": "Find peak high-severity counts across the last 100 events per machine.",
+    "sql": "WITH w AS (SELECT cid,sid,sum(CASE WHEN severity_id BETWEEN 4 AND 6 THEN 1 ELSE 0 END) OVER (PARTITION BY cid,sid ORDER BY eventtime,eventid ROWS BETWEEN 99 PRECEDING AND CURRENT ROW) n FROM {table}) SELECT cid,sid,max(n) peak FROM w GROUP BY cid,sid"
+  },
+  {
+    "id": "Q22",
+    "name": "file-search",
+    "description": "Rank recurring filenames with a selected extension.",
+    "feature": "file-search",
+    "featureDescription": "Rank recurring filenames with a selected extension.",
+    "sql": "SELECT lower(file__name) filename,count(*) n FROM {table} WHERE eventtype='file_activity' AND file__path LIKE {file_pattern} GROUP BY lower(file__name) HAVING count(*)>=2 ORDER BY n DESC,filename LIMIT 100"
+  },
+  {
+    "id": "Q23",
+    "name": "broadcast-inventory",
+    "description": "Count events and types by machine department.",
+    "feature": "broadcast-inventory",
+    "featureDescription": "Count events and types by machine department.",
+    "sql": "SELECT /*+ BROADCAST(m) */ m.department,e.eventtype,count(*) n FROM {table} e JOIN {inventory} m ON e.cid=m.cid AND e.sid=m.sid GROUP BY m.department,e.eventtype"
+  },
+  {
+    "id": "Q24",
+    "name": "inventory-filter",
+    "description": "Filter on inventory-only machine criticality and region.",
+    "feature": "inventory-filter",
+    "featureDescription": "Filter on inventory-only machine criticality and region.",
+    "sql": "SELECT e.eventtype,count(*) n FROM {table} e JOIN {inventory} m ON e.cid=m.cid AND e.sid=m.sid WHERE m.is_critical AND m.region={region} GROUP BY e.eventtype"
+  },
+  {
+    "id": "Q25",
+    "name": "large-join",
+    "description": "Aggregate enrichment risk by tenant and classification with a merge join.",
+    "feature": "large-join",
+    "featureDescription": "Aggregate enrichment risk by tenant and classification with a merge join.",
+    "sql": "SELECT /*+ MERGE(e,x) */ e.cid,x.classification,count(*) n,sum(x.risk_score) risk FROM {table} e JOIN {enrichment} x ON e.eventid=x.eventid GROUP BY e.cid,x.classification"
+  },
+  {
+    "id": "Q26",
+    "name": "skew-join",
+    "description": "Join each enrichment to its classification peak on a hot key.",
+    "feature": "skew-join",
+    "featureDescription": "Join each enrichment to its classification peak on a hot key.",
+    "sql": "WITH peaks AS (SELECT classification,max(risk_score) peak FROM {enrichment} GROUP BY classification) SELECT /*+ MERGE(x,p) */ x.classification,count(*) n,sum(p.peak-x.risk_score) gap FROM {enrichment} x JOIN peaks p ON x.classification=p.classification GROUP BY x.classification"
+  },
+  {
+    "id": "Q27",
+    "name": "unmatched-inventory",
+    "description": "List machines without observations in the first minute.",
+    "feature": "unmatched-inventory",
+    "featureDescription": "List machines without observations in the first minute.",
+    "sql": "SELECT m.cid,m.sid FROM {inventory} m LEFT JOIN {table} e ON m.cid=e.cid AND m.sid=e.sid AND e.eventtime<TIMESTAMP {start}+INTERVAL 1 MINUTE WHERE e.eventid IS NULL"
+  },
+  {
+    "id": "Q28",
+    "name": "latest-enrichment",
+    "description": "Pick the most recent version of each enriched event.",
+    "feature": "latest-enrichment",
+    "featureDescription": "Pick the most recent version of each enriched event.",
+    "sql": "WITH r AS (SELECT eventid,version,risk_score,row_number() OVER (PARTITION BY eventid ORDER BY version DESC) rn FROM {versions}) SELECT eventid,version,risk_score FROM r WHERE rn=1"
+  },
+  {
+    "id": "Q29",
+    "name": "approximate-aggregates",
+    "description": "Estimate machine cardinality and the 95th percentile of events per active machine.",
+    "feature": "approximate-aggregates",
+    "featureDescription": "Estimate machine cardinality and the 95th percentile of events per active machine.",
+    "sql": "WITH rates AS (SELECT sid,count(*) n FROM {table} GROUP BY sid) SELECT approx_count_distinct(sid,0.02) machines,percentile_approx(n,0.95,10000) p95 FROM rates"
+  },
+  {
+    "id": "Q30",
+    "name": "grouping-sets",
+    "description": "Roll up minute counts by customer and event class.",
+    "feature": "grouping-sets",
+    "featureDescription": "Roll up minute counts by customer and event class.",
+    "sql": "WITH t AS (SELECT cid,eventtype,date_trunc('minute',eventtime) minute FROM {table}) SELECT cid,eventtype,minute,grouping_id(cid,eventtype,minute) level_id,count(*) n FROM t GROUP BY GROUPING SETS ((cid,eventtype,minute),(cid,eventtype),(cid),())"
+  },
+  {
+    "id": "Q31",
+    "name": "join-order",
+    "description": "Aggregate HTTP enrichment risk across two dimensions.",
+    "feature": "join-order",
+    "featureDescription": "Aggregate HTTP enrichment risk across two dimensions.",
+    "sql": "SELECT m.department,x.classification,count(*) n,sum(x.risk_score) risk FROM {table} e JOIN {inventory} m ON e.sid=m.sid AND e.cid=m.cid JOIN {enrichment} x ON x.eventid=e.eventid WHERE e.eventtype='http_activity' GROUP BY m.department,x.classification"
+  },
+  {
+    "id": "Q32",
+    "name": "bucket-alignment",
+    "description": "Repeat Q25 using matching event ID bucket transforms.",
+    "feature": "bucket-alignment",
+    "featureDescription": "Repeat Q25 using matching event ID bucket transforms.",
+    "sql": "SELECT /*+ MERGE(e,x) */ e.cid,x.classification,count(*) n,sum(x.risk_score) risk FROM {aligned} e JOIN {enrichment} x ON e.eventid=x.eventid GROUP BY e.cid,x.classification"
+  },
+  {
+    "id": "Q33",
+    "name": "inventory-semi",
+    "description": "Select events belonging to critical machines using a semi-join.",
+    "feature": "inventory-semi",
+    "featureDescription": "Select events belonging to critical machines using a semi-join.",
+    "sql": "SELECT e.eventtype,count(*) n FROM {table} e LEFT SEMI JOIN {inventory} m ON e.cid=m.cid AND e.sid=m.sid AND m.is_critical AND m.region={region} GROUP BY e.eventtype"
+  },
+  {
+    "id": "Q34",
+    "name": "temporal-join",
+    "description": "Attribute events to the department valid at event time.",
+    "feature": "temporal-join",
+    "featureDescription": "Attribute events to the department valid at event time.",
+    "sql": "SELECT m.department,count(*) n FROM {table} e JOIN {history} m ON e.cid=m.cid AND e.sid=m.sid AND e.eventtime>=m.valid_from AND e.eventtime<m.valid_until GROUP BY m.department"
+  },
+  {
+    "id": "Q35",
+    "name": "nested-projection",
+    "description": "Read a single nested HTTP domain leaf.",
+    "feature": "nested-projection",
+    "featureDescription": "Read a single nested HTTP domain leaf.",
+    "sql": "SELECT eventid,{domain} domain FROM {table} WHERE eventtype='http_activity'",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q36",
+    "name": "nested-filter",
+    "description": "Count requests to a selected domain.",
+    "feature": "nested-filter",
+    "featureDescription": "Count requests to a selected domain.",
+    "sql": "SELECT count(*) n FROM {table} WHERE eventtype='http_activity' AND {domain}={chosen_domain}",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q37",
+    "name": "array-membership",
+    "description": "Count HTTP requests containing the store category.",
+    "feature": "array-membership",
+    "featureDescription": "Count HTTP requests containing the store category.",
+    "sql": "SELECT count(*) n FROM {table} WHERE eventtype='http_activity' AND array_contains({categories},'store')",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q38",
+    "name": "higher-order-array",
+    "description": "Filter tag headers and transform their values.",
+    "feature": "higher-order-array",
+    "featureDescription": "Filter tag headers and transform their values.",
+    "sql": "SELECT eventid,to_json(transform(filter({headers},h -> h.name LIKE 'X-Tag-%'),h -> upper(h.value))) tags FROM {table} WHERE eventtype='http_activity'",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q39",
+    "name": "explode-structs",
+    "description": "Expand HTTP header structs and aggregate lengths by name.",
+    "feature": "explode-structs",
+    "featureDescription": "Expand HTTP header structs and aggregate lengths by name.",
+    "sql": "SELECT h.name,count(*) n,sum(length(h.value)) chars FROM {table} LATERAL VIEW explode({headers}) a AS h WHERE eventtype='http_activity' GROUP BY h.name",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q40",
+    "name": "array-reduction",
+    "description": "Compute total header value characters per customer without exploding.",
+    "feature": "array-reduction",
+    "featureDescription": "Compute total header value characters per customer without exploding.",
+    "sql": "SELECT cid,sum(aggregate({headers},0L,(acc,h) -> acc+length(h.value))) chars FROM {table} WHERE eventtype='http_activity' GROUP BY cid",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q41",
+    "name": "multi-key",
+    "description": "Group requests by domain and client and measure URL sizes.",
+    "feature": "multi-key",
+    "featureDescription": "Group requests by domain and client and measure URL sizes.",
+    "sql": "SELECT {domain} domain,{agent} agent,count(*) n,sum(length({url})) chars FROM {table} WHERE eventtype='http_activity' GROUP BY {domain},{agent}",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q42",
+    "name": "representation-lookup",
+    "description": "Extract the same HTTP domain, client and URL in all four layouts.",
+    "feature": "representation-lookup",
+    "featureDescription": "Read native fields, MAP values and VARIANT paths together in the mixed layout.",
+    "sql": "SELECT eventid,{domain} domain,{agent} agent,{url} url FROM {table} WHERE eventtype='http_activity' AND {domain}={chosen_domain}",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q43",
+    "name": "explode-join",
+    "description": "Join expanded Host headers to the domain dictionary.",
+    "feature": "explode-join",
+    "featureDescription": "Join expanded Host headers to the domain dictionary.",
+    "sql": "WITH h AS (SELECT head.value host FROM {table} LATERAL VIEW explode({headers}) a AS head WHERE eventtype='http_activity' AND head.name='Host') SELECT d.domain,count(*) n FROM h JOIN {domains} d ON h.host=d.domain GROUP BY d.domain",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q44",
+    "name": "url-rollup",
+    "description": "Rank HTTP domains by distinct URL count and bytes.",
+    "feature": "url-rollup",
+    "featureDescription": "Rank HTTP domains by distinct URL count and bytes.",
+    "sql": "SELECT {domain} domain,count(DISTINCT {url}) urls,sum(http_response__body_length) bytes FROM {table} WHERE eventtype='http_activity' GROUP BY {domain} ORDER BY urls DESC,domain LIMIT 100",
+    "layouts": [
+      "map",
+      "nested",
+      "variant",
+      "mixed"
+    ]
+  },
+  {
+    "id": "Q45",
+    "name": "conditional-arithmetic",
+    "description": "Calculate incoming and outgoing traffic and bytes on port 443.",
+    "feature": "conditional-arithmetic",
+    "featureDescription": "Calculate incoming and outgoing traffic and bytes on port 443.",
+    "sql": "SELECT cid,sum(traffic__bytes_in+traffic__bytes_out) bytes,sum(CASE WHEN dst_endpoint__port=443 THEN traffic__bytes ELSE 0 END) tls_port_bytes FROM {table} WHERE eventtype='network_activity' GROUP BY cid"
+  },
+  {
+    "id": "Q46",
+    "name": "global-sort",
+    "description": "Consume a complete global sort with a unique tie breaker.",
+    "feature": "global-sort",
+    "featureDescription": "Consume a complete global sort with a unique tie breaker.",
+    "sql": "SELECT eventtime,eventid,cid,sid FROM {table} ORDER BY eventtime,eventid"
+  },
+  {
+    "id": "Q47",
+    "name": "union-deduplicate",
+    "description": "Deduplicate overlapping HTTP and customer event sets.",
+    "feature": "union-deduplicate",
+    "featureDescription": "Deduplicate overlapping HTTP and customer event sets.",
+    "sql": "SELECT DISTINCT eventid FROM (SELECT eventid FROM {table} WHERE eventtype='http_activity' UNION ALL SELECT eventid FROM {table} WHERE cid={customer}) u"
+  },
+  {
+    "id": "Q48",
+    "name": "correlated-subquery",
+    "description": "Count HTTP requests whose latency exceeds their tenant average.",
+    "feature": "correlated-subquery",
+    "featureDescription": "Count HTTP requests whose latency exceeds their tenant average.",
+    "sql": "SELECT e.cid,count(*) n FROM {table} e WHERE e.eventtype='http_activity' AND e.http_response__latency>(SELECT avg(s.http_response__latency) FROM {table} s WHERE s.eventtype='http_activity' AND s.cid=e.cid) GROUP BY e.cid"
+  },
+  {
+    "id": "Q49",
+    "name": "page-index-machine",
+    "description": "Select file events for one busy machine in one customer bucket.",
+    "feature": "page-index-machine",
+    "featureDescription": "Select file events for one busy machine in one customer bucket.",
+    "sql": "SELECT count(*) n,sum(severity_id) severity FROM {table} WHERE eventtype='file_activity' AND cid={page_cid} AND sid={page_sid}"
+  },
+  {
+    "id": "Q50",
+    "name": "page-index-time",
+    "description": "Narrow the machine scan to a short time interval within its sorted run.",
+    "feature": "page-index-time",
+    "featureDescription": "Narrow the machine scan to a short time interval within its sorted run.",
+    "sql": "SELECT count(*) n,sum(severity_id) severity FROM {table} WHERE eventtype='file_activity' AND cid={page_cid} AND sid={page_sid} AND eventtime>=TIMESTAMP {page_start} AND eventtime<TIMESTAMP {page_end}"
+  },
+  {
+    "id": "Q51",
+    "name": "page-index-payload",
+    "description": "Read the complete MAP payload for the same interval as Q50.",
+    "feature": "page-index-payload",
+    "featureDescription": "Read the complete MAP payload for the same interval as Q50.",
+    "sql": "SELECT eventid,to_json(map_from_entries(array_sort(map_entries(attributes)))) payload FROM {table} WHERE eventtype='file_activity' AND cid={page_cid} AND sid={page_sid} AND eventtime>=TIMESTAMP {page_start} AND eventtime<TIMESTAMP {page_end}"
+  },
+  {
+    "id": "Q52",
+    "name": "page-index-control",
+    "description": "Match the Q50 row count with a range on unsorted event IDs.",
+    "feature": "page-index-control",
+    "featureDescription": "Match the Q50 row count with a range on unsorted event IDs.",
+    "sql": "SELECT count(*) n,sum(severity_id) severity FROM {table} WHERE eventid>={page_low} AND eventid<{page_high}"
+  },
+  {
+    "id": "Q53",
+    "name": "page-index-disjoint",
+    "description": "Select two separated machine IDs in one customer with an IN predicate.",
+    "feature": "page-index-disjoint",
+    "featureDescription": "Select two separated machine IDs in one customer with an IN predicate.",
+    "sql": "SELECT count(*) n,sum(severity_id) severity FROM {table} WHERE eventtype='file_activity' AND cid={page_cid} AND sid IN ({page_sids})"
+  }
+]

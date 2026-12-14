@@ -14,6 +14,7 @@ public final class Identities implements Serializable {
     private final Config config;
     private final String[][] customers;
     private final double[] bucketWeights;
+    private final double[][] customerWeights;
     /** Optional cumulative weights over system ordinals; null selects systems uniformly. */
     private final double[] systemCumulative;
     private final long seed, hourStart;
@@ -50,8 +51,18 @@ public final class Identities implements Serializable {
             }
         }
         customers = new String[buckets][];
+        double skew = Double.parseDouble(c.get("dataset.customerSkew", "1"));
+        if (!Double.isFinite(skew) || skew < 1)
+            throw new IllegalArgumentException("Invalid dataset.customerSkew");
+        customerWeights = skew == 1 ? null : new double[buckets][];
         for (int b = 0; b < buckets; b++) {
             customers[b] = lists.get(b).toArray(String[]::new);
+            if (customerWeights != null) {
+                int size = customers[b].length;
+                customerWeights[b] = new double[size];
+                for (int i = 0; i < size; i++)
+                    customerWeights[b][i] = Math.pow(skew, (double) i / Math.max(1, size - 1));
+            }
         }
         if (c.all().containsKey("dataset.bucketWeights")) {
             bucketWeights = c.weights("dataset.bucketWeights", buckets);
@@ -99,10 +110,29 @@ public final class Identities implements Serializable {
         if (systemCumulative == null) return 1;
         SplittableRandom random = random(index);
         int bucket = choose(random, bucketWeights);
-        random.nextInt(customers[bucket].length);
+        int customer = customer(random, bucket);
         int ordinal = system(random);
         double previous = ordinal == 0 ? 0 : systemCumulative[ordinal - 1];
-        return (systemCumulative[ordinal] - previous) * systemCumulative.length;
+        double weight = (systemCumulative[ordinal] - previous) * systemCumulative.length;
+        if (customerWeights == null) return weight;
+        double[] weights = customerWeights[bucket];
+        return weight * weights[customer] / Arrays.stream(weights).average().orElseThrow();
+    }
+
+    private int customer(SplittableRandom random, int bucket) {
+        return customerWeights == null
+                ? random.nextInt(customers[bucket].length)
+                : choose(random, customerWeights[bucket]);
+    }
+
+    /** Complete fleet including machines with no observed events. */
+    public String fleetJson() {
+        List<List<String>> fleet = new ArrayList<>();
+        for (String[] bucket : customers)
+            for (String cid : bucket)
+                for (int i = 0; i < systemsPerCustomer; i++)
+                    fleet.add(List.of(cid, systemId(cid, i), "host-" + i));
+        return dev.sparkbench.core.Json.encode(fleet);
     }
 
     private int system(SplittableRandom random) {
@@ -116,7 +146,7 @@ public final class Identities implements Serializable {
     public EventMetadata metadata(long index) {
         SplittableRandom random = random(index);
         int bucket = choose(random, bucketWeights);
-        String customerId = customers[bucket][random.nextInt(customers[bucket].length)];
+        String customerId = customers[bucket][customer(random, bucket)];
         int systemOrdinal = system(random);
         UUID eventId = uuid(random);
         Instant eventTime = Instant.ofEpochMilli(hourStart + random.nextInt(3600000));

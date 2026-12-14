@@ -1,0 +1,267 @@
+"""Small, independent relational reference for the local Iceberg fixture.
+
+Read the pinned inputs once. Spark supplies the canonical opaque payload digest
+used in wide outputs. Filtering, grouping, joins and result hashes run in Python.
+"""
+import json
+import re
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict, deque
+from datetime import datetime, timedelta
+
+from analytics_tables import HTTP
+from cdc_model import row_hash
+
+
+def fingerprint(rows):
+    n = left = right = 0
+    for row in rows:
+        a, b = row_hash(row, range(len(row)))
+        left += a
+        right += b
+        n += 1
+    return [str(n), str(left), str(right)]
+
+
+def group(rows, key):
+    groups = defaultdict(list)
+    for row in rows:
+        groups[key(row)].append(row)
+    return groups
+
+
+def counts(keys):
+    return [(*key, n) for key, n in Counter(keys).items()]
+
+
+def check_estimates(rates, output):
+    if int(output['fingerprint'][0]) != 1 or len(output['samples']) != 1:
+        raise RuntimeError('Expected a single Q29 estimate')
+    machines, p95 = json.loads(output['samples'][0])
+    n = len(rates)
+    # Include the entire rank interval of a tied value.
+    if (abs(machines - n) > max(1, n * .10) or p95 not in rates or
+            bisect_left(rates, p95) > n * .97 or bisect_right(rates, p95) < n * .93):
+        raise RuntimeError(f'Q29 estimates outside tolerance: {machines}, {p95}')
+    return dict(exactMachines=n, relativeError=abs(machines-n)/n, p95=p95,
+                rank=[bisect_left(rates, p95)/n, bisect_right(rates, p95)/n])
+
+
+def machine(e):
+    return e.cid, e.sid
+
+
+def peak(events):
+    window = deque()
+    total = maximum = 0
+    for e in sorted(events, key=lambda x: (x.eventtime, x.eventid)):
+        window.append(4 <= e.severity_id <= 6)
+        total += window[-1]
+        if len(window) > 100:
+            total -= window.popleft()
+        maximum = max(maximum, total)
+    return maximum
+
+
+class Reference:
+    def __init__(self, app, params):
+        self.expected = {}
+        self.hashes = {}
+        # Read array text directly from MAP, independently of from_json and the other layouts.
+        fields = ','.join(f"element_at(attributes,'{path}') AS {name}"
+                          for name, (path, _) in HTTP.items())
+        events = app.sql(f"SELECT {params['wide_fields']},{fields} FROM {app.views['map']}").collect()
+        self.events = events
+        self.calculate(app, params, events)
+        self.joins(app, params, events)
+        self.http(app, params, [e for e in events if e.eventtype == 'http_activity'])
+        if 'page_cid' in params:
+            self.pages(app, params, events)
+
+    def pages(self, app, params, events):
+        chosen = app.page_selection
+        start, end = [datetime.fromisoformat(chosen[k]) for k in ('start', 'end')]
+        tenant = [e for e in events if e.eventtype == 'file_activity' and e.cid == chosen['cid']]
+        run = [e for e in tenant if e.sid == chosen['sid']]
+        window = [e for e in run if start <= e.eventtime < end]
+        control = [e for e in events if chosen['low'] <= e.eventid < chosen['high']]
+        separated = [e for e in tenant if e.sid in chosen['sids']]
+        if not window or len(control) != len(window) or len(window) >= len(run):
+            raise RuntimeError('Invalid page index selectivity')
+        for qid, rows in [(49, run), (50, window), (52, control), (53, separated)]:
+            self.expected[qid] = [(len(rows), sum(e.severity_id for e in rows))]
+        # The wide reference uses an opaque digest. Q51 consumes the actual MAP.
+        scope = f"sid={params['page_sid']}"
+        if 'selective-decoding' in app.choice['diagnostics']:
+            scope += f" OR (eventid>={params['page_low']} AND eventid<{params['page_high']})"
+        payloads = dict(app.sql(f"SELECT eventid,attributes FROM {app.views['map']} WHERE {scope}").toLocalIterator())
+        if 'selective-decoding' in app.choice['diagnostics']:
+            self.expected[52,'payload'] = [(e.eventid, payloads[e.eventid]) for e in control]
+        self.expected[51] = [(e.eventid, payloads[e.eventid]) for e in window]
+
+    def calculate(self, app, p, events):
+        out = self.expected
+        by_type = group(events, lambda e: e.eventtype)
+        launch = [e for e in by_type['process_activity'] if e.activity_id == 1]
+        net = by_type['network_activity']
+        http = by_type['http_activity']
+        customer = p['customer'][1:-1]
+        start, end = [datetime.fromisoformat(p[k][1:-1]) for k in ('start', 'end')]
+        window = [e for e in events if e.cid == customer and start <= e.eventtime < end]
+        if not window:
+            raise RuntimeError('Empty projection interval')
+        times = Counter((e.cid, e.sid, e.eventtime.replace(second=0, microsecond=0)) for e in events)
+        out[1] = counts((e.cid, e.eventtype, e.eventtime.replace(second=0, microsecond=0)) for e in events)
+        top = counts((e.cid, e.process__file__name) for e in launch)
+        out[2] = sorted(top, key=lambda r: (-r[2], r[0], r[1]))[:100]
+        targets = group(net, lambda e: (e.dst_endpoint__ip, e.dst_endpoint__port))
+        out[3] = [(*key, len({e.sid for e in rows}), len(rows)) for key, rows in targets.items()]
+        launches = group(launch, lambda e: (*machine(e), e.process__pid))
+        networks = group(net, lambda e: (*machine(e), e.actor__process__pid))
+        dns = group(by_type['dns_activity'], lambda e: (*machine(e), e.actor__process__pid))
+        five = timedelta(minutes=5)
+        out[4], out[12], out[14] = [], [], []
+        for key, rows in launches.items():
+            first = min(e.eventtime for e in rows)
+            contacts = [e.eventtime for e in networks.get(key, [])]
+            for e in rows:
+                if not any(e.eventtime <= t < e.eventtime + five for t in contacts):
+                    out[12].append((e.eventid, *key, e.eventtime))
+            if contacts and first <= min(contacts):
+                out[4].append((*key, len(contacts)))
+                if key in dns:
+                    resolved = min(e.eventtime for e in dns[key])
+                    if first <= resolved < first + five and min(contacts) < first + five:
+                        out[14].append((*key, first, resolved, min(contacts), len(dns[key]), len(contacts)))
+        previous = {}
+        out[5] = []
+        for key, n in sorted(times.items()):
+            old = previous.get(key[:2])
+            out[5].append((*key, n, n-old if old is not None else None))
+            previous[key[:2]] = n
+        out[6] = [(sum(e.domain == p['shredded_value'][1:-1] for e in http),
+                   sum(e.agent == p['residual_value'][1:-1] for e in http))]
+        out[7] = [e[:-len(HTTP)] for e in window]
+        rules = json.loads((app.assets/'regex-rules.json').read_text())
+        commands = [e.process__cmd_line if e.process__cmd_line is not None else e.actor__process__cmd_line
+                    for e in events]
+        out[8] = [tuple(sum(pattern.search(c or '') is not None for c in commands)
+                        for pattern in (re.compile(rule['pattern']) for rule in rules))]
+        activity, severity = map(int, re.fullmatch(r'activity_id=(\d+) AND severity_id=(\d+)',
+                                                   p['late_predicate']).groups())
+        out[10] = [(e.eventid, e.attributes) for e in events
+                   if (e.activity_id, e.severity_id) == (activity, severity)]
+        out[9] = [(len(out[10]),)]
+        hunt = re.compile(app.powershell_hunt['pattern'])
+        out[11] = [(e.eventid, e.eventtime, e.cid, e.sid, e.process__file__name, e.process__cmd_line)
+                   for e in launch if e.process__file__name in ('powershell.exe','powershell','pwsh.exe','pwsh')
+                   and hunt.search(e.process__cmd_line or '')]
+        out[13] = counts((e.eventtype, HTTP[k][0]) for e in http for k in ('domain','agent')
+                         if e[k] is not None)
+        out[15] = []
+        out[16] = [(len(events),)]
+        out[16, 'numeric'] = [(sum(e.activity_id for e in events), sum(e.severity_id for e in events))]
+        out[17] = [(e.eventid, e.attributes) for e in events if e.eventid == p['id'][1:-1]]
+        out[18] = out[7]
+        for width in (2, 20, 200):
+            out[18, str(width)] = [r[:width] for r in out[7]]
+        tenant = [e for e in events if e.cid == customer]
+        latest = sorted(sorted(tenant, key=lambda e: e.eventid), key=lambda e: e.eventtime, reverse=True)
+        out[19] = [(e.eventtime, e.eventid, e.eventtype, e.severity_id) for e in latest[:100]]
+        out[20] = [(cid, len({e.eventid for e in rows}), len({e.sid for e in rows}))
+                   for cid, rows in group(events, lambda e: e.cid).items()]
+        out[21] = [(*key, peak(rows)) for key, rows in group(events, machine).items()]
+        files = Counter(e.file__name.lower() for e in by_type['file_activity']
+                        if e.file__path.endswith(p['file_pattern'][2:-1]))
+        out[22] = sorted(((k, v) for k,v in files.items() if v >= 2), key=lambda r: (-r[1], r[0]))[:100]
+        self.rates = sorted(Counter(e.sid for e in events).values())
+        out[30] = [(*row[:3], 0, row[3]) for row in out[1]]
+        out[30] += counts((e.cid, e.eventtype, None, 1) for e in events)
+        out[30] += counts((e.cid, None, None, 3) for e in events) + [(None, None, None, 7, len(events))]
+        out[45] = [(cid, sum(e.traffic__bytes_in + e.traffic__bytes_out for e in rows),
+                    sum(e.traffic__bytes for e in rows if e.dst_endpoint__port == 443))
+                   for cid, rows in group(net, lambda e: e.cid).items()]
+        out[46] = sorted((e.eventtime, e.eventid, e.cid, e.sid) for e in events)
+        out[47] = {(e.eventid,) for e in http + tenant}
+
+    def joins(self, app, p, events):
+        def read(name):
+            return app.sql('SELECT * FROM ' + app.views[name]).collect()
+
+        out = self.expected
+        fleet = {machine(m): m for m in read('inventory')}
+        people = group(read('history'), machine)
+        scores = {x.eventid: x for x in read('enrichment')}
+        out[23] = counts((fleet[machine(e)].department, e.eventtype) for e in events)
+        selected = {k for k,m in fleet.items() if m.is_critical and m.region == p['region'][1:-1]}
+        out[24] = out[33] = counts((e.eventtype,) for e in events if machine(e) in selected)
+        for q in (25, 31):
+            risks = defaultdict(list)
+            for e in events:
+                if e.eventid in scores and (q == 25 or e.eventtype == 'http_activity'):
+                    x = scores[e.eventid]
+                    risks[e.cid if q == 25 else fleet[machine(e)].department, x.classification].append(x.risk_score)
+            out[q] = [(*k, len(v), sum(v)) for k,v in risks.items()]
+        out[32] = out[25]
+        out[26] = [(k, len(v), max(x.risk_score for x in v)*len(v) - sum(x.risk_score for x in v))
+                   for k,v in group(scores.values(), lambda x: x.classification).items()]
+        cutoff = datetime.fromisoformat(p['start'][1:-1]) + timedelta(minutes=1)
+        out[27] = fleet.keys() - {machine(e) for e in events if e.eventtime < cutoff}
+        out[28] = [tuple(max(rows, key=lambda x: x.version))
+                   for rows in group(read('versions'), lambda x: x.eventid).values()]
+        out[34] = counts((m.department,) for e in events for m in people[machine(e)]
+                         if m.valid_from <= e.eventtime < m.valid_until)
+        if sum(n for _, n in out[34]) != len(events):
+            raise RuntimeError('Invalid inventory validity intervals')
+
+    def http(self, app, p, http):
+        out = self.expected
+        chosen = p['chosen_domain'][1:-1]
+        out[35] = [(e.eventid, e.domain) for e in http]
+        out[36] = [(sum(e.domain == chosen for e in http),)]
+        out[37] = [(sum('store' in json.loads(e.categories) for e in http),)]
+        out[38] = []
+        chars, hosts = defaultdict(list), []
+        tenants = {e.cid: [] for e in http}
+        domains = {r.domain for r in app.sql('SELECT * FROM ' + app.views['domains']).collect()}
+        for e in http:
+            headers = json.loads(e.headers) if e.headers else None
+            tags = None
+            if headers is not None:
+                tags = json.dumps([h['value'].upper() for h in headers if h['name'].startswith('X-Tag-')],
+                                  separators=(',', ':'))
+                tenants[e.cid].append(sum(len(h['value']) for h in headers))
+                for h in headers:
+                    chars[h['name']].append(len(h['value']))
+                    if h['name'] == 'Host' and h['value'] in domains:
+                        hosts.append((h['value'],))
+            out[38].append((e.eventid, tags))
+        out[39] = [(k, len(v), sum(v)) for k,v in chars.items()]
+        out[40] = [(k, sum(v) if v else None) for k,v in tenants.items()]
+        out[41] = [(*k, len(v), sum(len(e.url) for e in v))
+                   for k,v in group(http, lambda e: (e.domain, e.agent)).items()]
+        out[42] = [(e.eventid, e.domain, e.agent, e.url) for e in http if e.domain == chosen]
+        out[43] = counts(hosts)
+        urls = [(k, len({e.url for e in v}), sum(e.http_response__body_length for e in v))
+                for k,v in group(http, lambda e: e.domain).items()]
+        out[44] = sorted(urls, key=lambda r: (-r[1], r[0]))[:100]
+        out[48] = []
+        for cid, rows in group(http, lambda e: e.cid).items():
+            total = sum(e.http_response__latency for e in rows)
+            n = sum(e.http_response__latency * len(rows) > total for e in rows)
+            if n:
+                out[48].append((cid, n))
+
+    def check(self, qid, case, frame, output):
+        q = int(qid[1:])
+        if q == 29:
+            return check_estimates(self.rates, output)
+        key = (q, case) if (q, case) in self.expected else q
+        rows = self.expected[key]
+        if key not in self.hashes:
+            self.hashes[key] = fingerprint(rows)
+        if self.hashes[key] != list(map(str, output['fingerprint'])):
+            raise RuntimeError(f"{qid} mismatch: expected {self.hashes[key]}, got {output['fingerprint']}")
+        if q in (2, 19, 22, 44, 46) and frame.collect() != rows:
+            raise RuntimeError(f'{qid} failed ordered comparison')
+        return 'exact'

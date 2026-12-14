@@ -21,7 +21,8 @@ public final class Generator {
                 + OcsfCatalog.VERSION
                 + "-"
                 + OcsfCatalog.INSTANCE.catalogSha256
-                + (c.calibrated() ? "-calibrated-v1" : "");
+                + (c.calibrated() ? "-calibrated-v1" : "")
+                + (AnalyticsEvents.enabled(c) ? "-analytics-v1" : "");
     }
 
     public static void prepare(SparkSession spark, Config config) throws Exception {
@@ -239,9 +240,14 @@ public final class Generator {
             Dataset<Row> data =
                     spark.range(rows, rows + count, 1, c.integer("dataset.partitions"))
                             .mapPartitions(events, Encoders.row(EventTable.generationSchema(c)));
-            data.repartition(c.integer("dataset.partitions"), col("_bucket"), col("eventtype"))
-                    .sortWithinPartitions("_bucket", "eventtype")
-                    .drop("_bucket")
+            // Cluster the small-file baseline only by partition. Sort compaction
+            // subsequently orders all classes together within a customer bucket.
+            int tasks = c.integer("dataset.partitions");
+            Dataset<Row> clustered = c.customerPartitioning()
+                    ? data.repartition(tasks, col("_bucket")).sortWithinPartitions("_bucket")
+                    : data.repartition(tasks, col("_bucket"), col("eventtype"))
+                            .sortWithinPartitions("_bucket", "eventtype");
+            clustered.drop("_bucket")
                     .writeTo(table)
                     .option("distribution-mode", "none")
                     .option("snapshot-property." + INDICES_PROPERTY, Long.toString(rows + count))
@@ -293,7 +299,7 @@ public final class Generator {
                                 + " bytes,sum(record_count) rows FROM "
                                 + table
                                 + ".files GROUP BY partition ORDER BY partition")
-                .show(c.integer("dataset.buckets") * c.integer("dataset.buckets"), false);
+                .show(c.integer("dataset.buckets") * (c.customerPartitioning() ? 1 : c.integer("dataset.buckets")), false);
         {
             List<Map<String, Object>> distribution = new ArrayList<>();
             for (Row row :
@@ -339,9 +345,10 @@ public final class Generator {
                 + "', 'gc.enabled'='false')";
     }
 
-    /** The OCSF classes hash into buckets alongside cid instead of one partition per class. */
-    static String partitioning(Config config) {
+    /** Use the same physical transforms for MAP and all derived event layouts. */
+    public static String partitioning(Config config) {
         int buckets = config.integer("dataset.buckets");
+        if (config.customerPartitioning()) return "bucket(" + buckets + ", cid)";
         return "hours(eventtime), bucket(" + buckets + ", cid), bucket(" + buckets + ", eventtype)";
     }
 

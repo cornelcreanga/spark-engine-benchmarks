@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Stage public inputs and run the analytics suite on local Spark 4.1."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import urllib.request
+from datetime import datetime, timezone
+
+from analytics_pages import PAGE_IDS
+from analytics_suites import SUITES, selection
+
+ROOT = Path(__file__).resolve().parents[2]
+IMAGE = 'apache/spark@sha256:847f91f8bb2f28d632064dfe632d423020f8fd60b27c7704c0e5bf5b0c6432c7'
+ICEBERG = 'iceberg-spark-runtime-4.1_2.13-1.12.0.jar'
+SHA512 = ('ac1e2cb00970309f0c6bf241fabf334aef373c1f3e3b443181d429d5f2c0903a'
+          'ce47df9cfc1d55c95807a096cf405ae0a8868831b9e9eb5696dfdb6380587f38')
+CONFIGS = ['base.properties', 'resources/default/common.properties', 'calibration/public-profile.json',
+           'calibration/public-process-profile.json', 'workloads/ocsf-default.properties',
+           'workloads/ocsf-10g-select.properties', 'workloads/ocsf-200g-select.properties',
+           'workloads/ocsf-analytics-v1.properties', 'workloads/ocsf-analytics-smoke.properties']
+
+
+def stage(runtime):
+    subprocess.run(['./gradlew', '--offline', ':jobs-spark40:jar'], cwd=ROOT, check=True)
+    runtime.mkdir()
+    shutil.copyfile(ROOT/'jobs/spark40/build/libs/spark-bench-jobs-spark40.jar', runtime/'jobs.jar')
+    cached = ROOT/'build/cdc-runtime'/ICEBERG
+    if not cached.exists():
+        cached = ROOT/'build/analytics-runtime'/ICEBERG
+        if not cached.exists():
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            url = 'https://repo.maven.apache.org/maven2/org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/1.12.0/'
+            with urllib.request.urlopen(url + ICEBERG, timeout=60) as response:
+                data = response.read()
+            if hashlib.sha512(data).hexdigest() != SHA512:
+                raise RuntimeError('Invalid Iceberg artifact')
+            cached.write_bytes(data)
+    if hashlib.sha512(cached.read_bytes()).hexdigest() != SHA512:
+        raise RuntimeError('Iceberg artifact checksum mismatch')
+    shutil.copyfile(cached, runtime/'iceberg.jar')
+    for name in CONFIGS:
+        dest = runtime/'config'/name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT/'config'/name, dest)
+    for name in ('run-select.py', 'run-analytics.py', 'analytics_tables.py', 'analytics_queries.py',
+                 'analytics_reference.py', 'analytics_pages.py', 'analytics_suites.py',
+                 'analytics_diagnostics.py', 'analytics_storage.py', 'cdc_model.py', 'trino_pages.py', 'trino-select.py'):
+        shutil.copyfile(ROOT/'scripts/benchmarks'/name, runtime/name)
+    (runtime/'sql').mkdir()
+    for name in ('queries.json', 'powershell-hunt.json', 'regex-rules.json', 'analytics-v1.json'):
+        shutil.copyfile(ROOT/'sql/select'/name, runtime/'sql'/name)
+    (runtime/'local.properties').write_text(
+        'config.parent=config/base.properties\nconfig.workload=config/workloads/ocsf-analytics-smoke.properties\n'
+        'catalog.warehouse=file:///data/warehouse\nspark.version=4.1.4\n')
+    for filename, number, entry in [
+            ('passwd', os.getuid(), f'bench:x:{os.getuid()}:{os.getgid()}:Local Spark:/tmp:/bin/bash'),
+            ('group', os.getgid(), f'bench:x:{os.getgid()}:')]:
+        contents = subprocess.check_output(['docker','run','--rm','--network=none','--entrypoint','cat',
+                                            IMAGE,'/etc/'+filename], text=True)
+        if all(line.split(':')[2] != str(number) for line in contents.splitlines() if ':' in line):
+            contents += entry + '\n'
+        (runtime/filename).write_text(contents)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--phase', choices=['all','prepare','queries'], default='all')
+    parser.add_argument('--repetitions', type=int, choices=range(1,11), default=1)
+    parser.add_argument('--query-ids', default='')
+    parser.add_argument('--suite', action='append', choices=SUITES,
+                        help='Repeat to combine suites. Default is the original full 53 queries.')
+    parser.add_argument('--vectorized', action='store_true',
+                        help='Request vectorized Iceberg reads. Check scan evidence for each case.')
+    parser.add_argument('--trace-reads', action='store_true',
+                        help='Record local Hadoop Parquet stream ranges for diagnostic runs')
+    parser.add_argument('--trino-page-index', action='store_true',
+                        help='Also compare Q49–Q53 with Trino Parquet column indexes off and on')
+    args = parser.parse_args()
+    try:
+        chosen = selection(args.suite, args.query_ids)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.phase == 'prepare' and (args.suite or args.query_ids or args.trace_reads):
+        parser.error('Query selections require --phase queries or --phase all')
+    if args.trino_page_index and (args.phase == 'prepare' or not set(PAGE_IDS).issubset(chosen['ids'])):
+        parser.error('--trino-page-index requires a query run including Q49 through Q53')
+    root = args.output.resolve()
+    if not root.is_relative_to(ROOT/'build') or root == ROOT/'build':
+        parser.error('Choose an output directory under build/')
+    if args.phase == 'queries':
+        if not (root/'prepared.json').is_file():
+            parser.error('No completed input in this directory')
+    else:
+        root.mkdir(parents=True, exist_ok=False)
+    run = datetime.now(timezone.utc).strftime('run-%Y%m%d-%H%M%S-%f')
+    dest = root/run
+    dest.mkdir()
+    runtime = dest/'runtime'
+    stage(runtime)
+    opts = {'spark.sql.extensions':'org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions',
+            'spark.sql.catalog.bench':'org.apache.iceberg.spark.SparkCatalog',
+            'spark.sql.catalog.bench.type':'hadoop', 'spark.sql.catalog.bench.warehouse':'file:///data/warehouse',
+            'spark.sql.session.timeZone':'UTC', 'spark.sql.shuffle.partitions':'8',
+            'spark.sql.sources.v2.bucketing.enabled':'true',
+            'spark.sql.sources.v2.bucketing.pushPartValues.enabled':'true',
+            'spark.sql.iceberg.planning.preserve-data-grouping':'true',
+            # javaRDD consumption uses a separate execution. Keep physical plans
+            # static so the saved plan cannot be a pre-adaptive approximation.
+            'spark.sql.adaptive.enabled':'false',
+            'spark.sql.debug.maxToStringFields':'512',
+            'spark.sql.iceberg.vectorization.enabled':str(args.vectorized).lower(), 'spark.ui.enabled':'false',
+            'spark.io.compression.codec':'zstd', 'spark.sql.parquet.compression.codec':'zstd',
+            'spark.driver.extraJavaOptions':'-XX:ActiveProcessorCount=5'}
+    if args.trace_reads:
+        opts.update({'spark.driver.extraClassPath':'/opt/spark/bench/jobs.jar',
+                     'spark.hadoop.fs.file.impl':'dev.sparkbench.benchmarks.LocalReadTrace',
+                     'spark.hadoop.fs.file.impl.disable.cache':'true'})
+    command = ['docker','run','--rm','--network=none','--hostname=localhost','--user',f'{os.getuid()}:{os.getgid()}',
+               '--cpus','5','--memory','12g','-e','SPARK_LOCAL_IP=127.0.0.1','-e','HOME=/tmp','-e','TZ=UTC',
+               '-v',f'{root}:/data','-v',f'{runtime}:/opt/spark/bench:ro',
+               '-v',f'{runtime}/passwd:/etc/passwd:ro','-v',f'{runtime}/group:/etc/group:ro',
+               IMAGE,'driver','--master','local[5]','--driver-memory','8g','--jars',
+               '/opt/spark/bench/iceberg.jar,/opt/spark/bench/jobs.jar']
+    for key, value in opts.items():
+        command.extend(['--conf', key+'='+value])
+    command.extend(['/opt/spark/bench/run-analytics.py','--output','/data/'+run,'--phase',args.phase,
+                    '--repetitions',str(args.repetitions)])
+    for name in args.suite or []:
+        command.extend(['--suite',name])
+    if args.trace_reads:
+        command.append('--trace-reads')
+    if args.query_ids:
+        command.extend(['--query-ids',args.query_ids])
+    (dest/'plan.json').write_text(json.dumps(dict(image=IMAGE, config=opts, selection=chosen,
+        artifacts={str(p.relative_to(runtime)):hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in runtime.rglob('*') if p.is_file()}),indent=2))
+    print('Local Spark diagnostics:', dest, flush=True)
+    with (dest/'driver.log').open('w') as stream:
+        subprocess.run(command,stdout=stream,stderr=subprocess.STDOUT,check=True)
+    if json.loads((dest/'status.json').read_text())['status'] != 'success':
+        raise RuntimeError('Incomplete analytics run')
+    if args.trino_page_index:
+        from trino_pages import launch
+        launch(dest, IMAGE)
+
+
+if __name__ == '__main__':
+    main()

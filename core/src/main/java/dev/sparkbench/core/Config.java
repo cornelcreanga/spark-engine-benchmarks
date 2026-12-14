@@ -162,6 +162,20 @@ public final class Config implements Serializable {
         return values.containsKey(CALIBRATION_JSON);
     }
 
+    public boolean customerPartitioning() {
+        return switch (get("dataset.partitioning", "hour-customer-eventtype")) {
+            case "customer" -> true;
+            case "hour-customer-eventtype" -> false;
+            default -> throw new IllegalArgumentException("Invalid dataset.partitioning");
+        };
+    }
+
+    /** Shared by sort compaction and the Spark SELECT preparation paths. */
+    public String eventSortOrder() {
+        return "eventtype ASC NULLS FIRST, cid ASC NULLS FIRST, sid ASC NULLS FIRST"
+                + (customerPartitioning() ? ", eventtime ASC NULLS FIRST" : "");
+    }
+
     public String get(String key) {
         String s = values.get(key);
         if (s == null || s.isBlank()) {
@@ -365,6 +379,7 @@ public final class Config implements Serializable {
         if (!Set.of("true", "false").contains(get("dataset.includeAttributes", "true"))) {
             throw new IllegalArgumentException("dataset.includeAttributes must be true or false");
         }
+        customerPartitioning();
         if (integer("dataset.customers") < integer("dataset.buckets")) {
             throw new IllegalArgumentException("Need at least one customer per bucket");
         }
