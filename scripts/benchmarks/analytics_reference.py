@@ -8,6 +8,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
+from fractions import Fraction
 
 from analytics_tables import HTTP
 from cdc_model import row_hash
@@ -51,6 +52,22 @@ def machine(e):
     return e.cid, e.sid
 
 
+def above_mean_traffic(network, customer=None, excluded_peer=None):
+    """Compare machine totals to the exact mean of network-active peers."""
+    totals = Counter()
+    for event in network:
+        if customer is None or event.cid == customer:
+            totals[machine(event)] += event.traffic__bytes
+    peers = defaultdict(list)
+    for (cid, sid), value in totals.items():
+        if sid != excluded_peer:
+            peers[cid].append(value)
+    stats = {cid: (sum(values), len(values)) for cid, values in peers.items()}
+    means = {cid: Fraction(total, count) for cid, (total, count) in stats.items()}
+    return [(cid, sid, value, *stats[cid]) for (cid, sid), value in totals.items()
+            if cid in means and value > means[cid]]
+
+
 def check_unordered_limit(eligible, rows):
     """Accept any valid subset of the pinned customer's events, in any order."""
     if rows is None or len(rows) != min(100, len(eligible)):
@@ -72,10 +89,75 @@ def peak(events):
     return maximum
 
 
+def time_peak(events):
+    """A peak can only increase at a qualifying timestamp. Include both endpoints and all peers."""
+    times = sorted(e.eventtime for e in events if 4 <= e.severity_id <= 6)
+    span = timedelta(minutes=5)
+    return max((bisect_right(times,t) - bisect_left(times,t-span) for t in times), default=0)
+
+
+def boolean_matches(events):
+    # A true disjunct qualifies even when the other comparison evaluates to NULL.
+    return [(e.eventid,) for e in events if e.dst_endpoint__port == 443 or
+            (e.severity_id is not None and 4 <= e.severity_id <= 6)]
+
+
+def timeline(events):
+    return sorted(events, key=lambda e: (e.eventtime, e.eventid))
+
+
+def network_neighbors(network):
+    """Independent adjacency and peer-group ranks for Q58."""
+    previous, following, destination = {}, {}, {}
+    ranks = []
+    for rows in group(network, machine).values():
+        ids = [e.eventid for e in timeline(rows)]
+        previous.update(zip(ids, [None] + ids[:-1]))
+        following.update(zip(ids, ids[1:] + [None]))
+        peers = group(rows, lambda e: e.severity_id)
+        rank = 1
+        for dense, severity in enumerate(sorted(peers, reverse=True), start=1):
+            ranks.extend((e.eventid, rank, dense) for e in peers[severity])
+            rank += len(peers[severity])
+    for rows in group(network, lambda e: e.dst_endpoint__ip).values():
+        ids = [e.eventid for e in timeline(rows)]
+        destination.update(zip(ids, ids[1:] + [None]))
+    return {58: [(i, prev, following[i]) for i,prev in previous.items()],
+            (58,'destination'): [(i, prev, destination[i]) for i,prev in previous.items()],
+            (58,'ranks'): ranks}
+
+
+def running_traffic(network, key):
+    partitions = group(network, key)
+    result = []
+    for rows in partitions.values():
+        total = 0
+        for e in timeline(rows):
+            total += e.traffic__bytes
+            result.append((e.eventid,total))
+    return result, dict(windowPartitions=len(partitions),
+                        largestWindowRows=max(map(len, partitions.values()), default=0))
+
+
+def machine_activity(events, start):
+    """Reconcile the same machine keys as counts, sets and multisets."""
+    split = start + timedelta(minutes=30)
+    first = Counter(machine(e) for e in events if e.eventtime < split)
+    second = Counter(machine(e) for e in events if e.eventtime >= split)
+    return {
+        60: [(*key, first.get(key), second.get(key)) for key in first.keys() | second.keys()],
+        61: first.keys() & second.keys(),
+        (61,'intersect-all'): list((first & second).elements()),
+        (61,'except'): first.keys() - second.keys(),
+        (61,'except-all'): list((first - second).elements()),
+    }
+
+
 class Reference:
     def __init__(self, app, params):
         self.expected = {}
         self.hashes = {}
+        self.evidence = {}
         # Read array text directly from MAP, independently of from_json and the other layouts.
         fields = ','.join(f"element_at(attributes,'{path}') AS {name}"
                           for name, (path, _) in HTTP.items())
@@ -181,9 +263,25 @@ class Reference:
             self.eligible = {(e.eventtime, e.eventid, e.eventtype, e.severity_id) for e in tenant}
         if 'Q55' in app.choice['ids']:
             out[55] = [(e.eventid,) for e in http if e.domain in app.watchlist]
+        if 'Q56' in app.choice['ids']:
+            out[56] = above_mean_traffic(net)
+            out[56, 'filtered'] = above_mean_traffic(net, customer, p['machine'][1:-1])
+        if 'Q57' in app.choice['ids']:
+            out[57] = boolean_matches(events)
+        if 'Q58' in app.choice['ids']:
+            out.update(network_neighbors(net))
+        if 'Q59' in app.choice['ids']:
+            for case,key in [('base',lambda e: e.dst_endpoint__port),
+                             ('endpoint',lambda e: (e.dst_endpoint__ip,e.dst_endpoint__port))]:
+                out[59,case], self.evidence['Q59',case] = running_traffic(net,key)
+        if {'Q60','Q61'}.intersection(app.choice['ids']):
+            out.update(machine_activity(events, start))
         out[20] = [(cid, len({e.eventid for e in rows}), len({e.sid for e in rows}))
                    for cid, rows in group(events, lambda e: e.cid).items()]
-        out[21] = [(*key, peak(rows)) for key, rows in group(events, machine).items()]
+        if 'Q21' in app.choice['ids']:
+            machines = group(events, machine)
+            out[21] = [(*key, peak(rows)) for key, rows in machines.items()]
+            out[21,'range-5m'] = [(*key, time_peak(rows)) for key, rows in machines.items()]
         files = Counter(e.file__name.lower() for e in by_type['file_activity']
                         if e.file__path.endswith(p['file_pattern'][2:-1]))
         out[22] = sorted(((k, v) for k,v in files.items() if v >= 2), key=lambda r: (-r[1], r[0]))[:100]

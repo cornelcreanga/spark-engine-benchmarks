@@ -2,7 +2,7 @@
 """Offline registry, layout selection and validation checks for analytics-v1."""
 import importlib.util
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -12,10 +12,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT/'scripts/benchmarks'
 sys.path.insert(0, str(SCRIPTS))
 from analytics_pages import PAGE_IDS, page_parameters, select_pages
-from analytics_diagnostics import coverage, density_filters, page_geometry, sweep_ranges, trace_summary
+from analytics_diagnostics import coverage, density_filters, page_geometry, physical_evidence, sweep_ranges, trace_summary
 from analytics_suites import SUITES, selection
 from analytics_queries import Queries, cases, domain_lists, join_evidence, suite
-from analytics_reference import Reference, check_estimates, fingerprint
+from analytics_reference import (Reference, above_mean_traffic, boolean_matches, check_estimates, fingerprint,
+                                 machine_activity, network_neighbors, peak, running_traffic, time_peak)
 from analytics_tables import LAYOUTS, Tables, VERSION, NAMES
 from trino_pages import COUNTER, check_pair, scan_metrics, trino
 
@@ -46,9 +47,14 @@ class AnalyticsTest(unittest.TestCase):
         self.assertIn('Q54', SUITES['core'])
         self.assertNotIn('Q46', SUITES['core'])
         self.assertIn('Q46', SUITES['distributed'])
-        self.assertEqual(sum(counts[q] for q in SUITES['core']),44)
+        self.assertIn('Q56', SUITES['distributed'])
+        self.assertEqual(SUITES['windows'], ('Q05','Q21','Q28','Q56','Q58','Q59'))
+        self.assertEqual(sum(counts[q] for q in SUITES['windows']),14)
+        self.assertEqual(len(SUITES['distributed']),23)
+        self.assertEqual(sum(counts[q] for q in SUITES['distributed']),34)
+        self.assertEqual(sum(counts[q] for q in SUITES['core']),45)
         combined = selection(['core','page-index'],'')
-        self.assertEqual(sum(counts[q] for q in combined['ids']),49)
+        self.assertEqual(sum(counts[q] for q in combined['ids']),50)
         self.assertEqual(combined['diagnostics'],[])
         all_cases = selection(['full','selective-decoding','storage','nested'],'')
         self.assertEqual(all_cases['ids'],list(counts))
@@ -103,11 +109,11 @@ class AnalyticsTest(unittest.TestCase):
 
     def test_cases(self):
         queries = suite(ASSETS)
-        self.assertEqual(len({q['feature'] for q in queries}), 55)
+        self.assertEqual(len({q['feature'] for q in queries}), 61)
         params = case_parameters()
         rendered = {(q['id'], layout, case): values for q in queries
                     for layout, case, sql, values in cases(q, params, shared)}
-        self.assertEqual(len(rendered), 97)
+        self.assertEqual(len(rendered), 116)
         for width in (2, 20, 200):
             self.assertEqual(len(rendered['Q18','map',str(width)]['projection'].split(',')), width)
         self.assertEqual(rendered['Q18','map','all']['projection'], params['wide_fields'])
@@ -124,10 +130,118 @@ class AnalyticsTest(unittest.TestCase):
     def test_reject_invalid_selection(self):
         runner = Queries()
         runner.assets = ASSETS
-        for ids in ('Q00', 'Q40,Q40', 'Q56', 'Q35,'):
+        for ids in ('Q00', 'Q40,Q40', 'Q62', 'Q35,'):
             runner.args = SimpleNamespace(query_ids=ids)
             with self.assertRaises(ValueError):
                 runner.selected()
+
+    def test_cte_consumers_and_subqueries(self):
+        query = next(q for q in suite(ASSETS) if q['id'] == 'Q56')
+        params = dict(case_parameters(), customer="'tenant'", machine="'host'",
+                      map='bench.events.fixture VERSION AS OF 42')
+        sql = {case:template.format(**values)
+               for _,case,template,values in cases(query,params,shared)}
+        self.assertEqual(list(sql), ['base','filtered','subqueries','window'])
+        self.assertEqual(sql['window'].count('OVER (PARTITION BY cid)'), 2)
+        self.assertNotIn('JOIN', sql['window'])
+        for case in ('base','filtered'):
+            self.assertEqual(sql[case].count('FROM traffic'), 2)
+            self.assertEqual(sql[case].count(params['map']), 1)
+        self.assertIn("WHERE sid<>'host'", sql['filtered'])
+        self.assertIn("WHERE m.cid='tenant'", sql['filtered'])
+        self.assertNotIn('WITH ', sql['subqueries'])
+        definition = sql['base'].split('WITH traffic AS (')[1].split(') SELECT m.cid')[0]
+        self.assertEqual(sql['subqueries'].count(definition), 2)
+
+    def test_cte_reference(self):
+        # Two observations on host a, a tie at the mean, and a one-machine tenant.
+        rows = [SimpleNamespace(cid=c, sid=s, traffic__bytes=v) for c,s,v in
+                [('x','a',5),('x','a',7),('x','b',8),('x','c',4),('y','d',11)]]
+        base = above_mean_traffic(rows)
+        self.assertEqual(base, [('x','a',12,24,3)])
+        filtered = above_mean_traffic(rows,'x','a')
+        self.assertEqual(filtered, [('x','a',12,12,2), ('x','b',8,12,2)])
+        self.assertEqual(above_mean_traffic(rows,'y','d'), [])
+        ref = Reference.__new__(Reference)
+        ref.expected, ref.hashes = {56:base, (56,'filtered'):filtered}, {}
+        for case, expected in [('base',base),('filtered',filtered),('subqueries',base),('window',base)]:
+            self.assertEqual(ref.check('Q56',case,None,dict(fingerprint=fingerprint(expected))), 'exact')
+        with self.assertRaisesRegex(RuntimeError,'Q56 mismatch'):
+            ref.check('Q56','subqueries',None,dict(fingerprint=fingerprint(filtered)))
+
+    def test_reuse_plan_evidence(self):
+        def seq(nodes):
+            def iterator():
+                pending = list(nodes)
+                return SimpleNamespace(hasNext=lambda: bool(pending), next=lambda: pending.pop(0))
+            return SimpleNamespace(iterator=iterator)
+
+        def node(key, kind, children=(), subqueries=()):
+            return SimpleNamespace(id=lambda:key, getClass=lambda:SimpleNamespace(getSimpleName=lambda:kind),
+                        children=lambda:seq(children), subqueries=lambda:seq(subqueries),
+                        supportsColumnar=lambda:False,
+                        scan=lambda:SimpleNamespace(readSchema=lambda:SimpleNamespace(simpleString=lambda:'schema')))
+
+        source = node(1,'BatchScanExec')
+        branch = node(2,'HashAggregateExec',[source])
+        nested = node(3,'SubqueryBroadcastExec',[branch])
+        probe = node(4,'BatchScanExec',subqueries=[nested])
+        reused = node(5,'ReusedExchangeExec')
+        plan = node(6,'BroadcastHashJoinExec',[probe,reused])
+        scans, evidence = physical_evidence(plan)
+        self.assertEqual([s['subquery'] for s in scans], [False, True])
+        self.assertEqual(evidence, dict(aggregateNodes=1,subqueryScans=1,reusedExchanges=1,
+                                       windowNodes=0,sortNodes=0,shuffleExchanges=0,
+                                       reusedSubqueries=0,cacheScans=0))
+        # Two paths to the same Spark plan ID must not inflate the counts.
+        scans, evidence = physical_evidence(node(7,'UnionExec',[branch, branch]))
+        self.assertEqual(len(scans),1)
+        self.assertEqual(evidence['aggregateNodes'],1)
+        window = node(10,'WindowExec',[node(9,'SortExec',[node(8,'ShuffleExchangeExec')])])
+        _, evidence = physical_evidence(window)
+        for name in ('windowNodes','sortNodes','shuffleExchanges'):
+            self.assertEqual(evidence[name],1)
+
+    def test_time_frame_includes_both_endpoints_and_peers(self):
+        start = datetime(2026,1,1)
+        def at(seconds, severity=4):
+            return SimpleNamespace(eventtime=start+timedelta(seconds=seconds),
+                                   eventid=str(seconds), severity_id=severity)
+        self.assertEqual(time_peak([at(300), at(0), at(300), at(-1), at(150,7)]), 3)
+        self.assertEqual(time_peak([at(0),at(300.001)]), 1)
+        self.assertEqual(time_peak([at(0,3)]), 0)
+        burst = [at(i) for i in range(120)]
+        self.assertEqual((peak(burst),time_peak(burst)), (100,120))
+
+    def test_boolean_nulls_and_overlap(self):
+        rows = [SimpleNamespace(eventid=i,dst_endpoint__port=port,severity_id=severity)
+                for i,(port,severity) in enumerate([(443,6),(None,4),(443,None),(80,1),
+                                                     (None,None),(None,8),(80,None),(80,5)])]
+        self.assertEqual(boolean_matches(rows),[(0,),(1,),(2,),(7,)])
+
+    def test_neighbors_rank_and_cumulative_bytes(self):
+        def event(i,host,severity):
+            return SimpleNamespace(eventid=i, cid='tenant', sid=host, eventtime=datetime(2026,1,1),
+                                   dst_endpoint__ip='ip',severity_id=severity,traffic__bytes=severity)
+        events = [event('c','m',1),event('b','m',4),event('d','n',3),event('a','m',4)]
+        rows = network_neighbors(events)
+        self.assertCountEqual(rows[58],[('a',None,'b'),('b','a','c'),('c','b',None),('d',None,None)])
+        self.assertIn(('c','b','d'),rows[58,'destination'])
+        self.assertCountEqual(rows[58,'ranks'],[('a',1,1),('b',1,1),('c',3,2),('d',1,1)])
+        totals,stats = running_traffic(events,lambda e:e.sid)
+        self.assertCountEqual(totals,[('a',4),('b',8),('c',9),('d',3)])
+        self.assertEqual(stats,dict(windowPartitions=2,largestWindowRows=3))
+
+    def test_outer_and_multiset_semantics(self):
+        start = datetime(2026,1,1)
+        events = [SimpleNamespace(cid='t',sid=host,eventtime=start+timedelta(minutes=minute))
+                  for minute,hosts in [(29,'aaabbc'),(30,'aabbbd')] for host in hosts]
+        out = machine_activity(events,start)
+        self.assertCountEqual(out[60],[('t','a',3,2),('t','b',2,3),('t','c',1,None),('t','d',None,1)])
+        self.assertEqual(out[61],{('t','a'),('t','b')})
+        self.assertCountEqual(out[61,'intersect-all'],[('t','a')]*2+[('t','b')]*2)
+        self.assertEqual(out[61,'except'],{('t','c')})
+        self.assertCountEqual(out[61,'except-all'],[('t','a'),('t','c')])
 
     def test_limit_validates_the_measured_subset(self):
         queries = {q['id']:q for q in suite(ASSETS)}

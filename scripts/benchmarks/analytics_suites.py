@@ -14,8 +14,9 @@ SUITES = {
     'selective-decoding': ids(8, 9, 10, 15, 17, 19, 51, 52),
     'nested': ids(*range(35, 45)),
     'storage': ids(16, 17, 18),
-    'distributed': ids(5, 20, 21, *range(23, 35), 46, 47, 48),
-    'full': ids(*range(1, 56)),
+    'windows': ids(5, 21, 28, 56, 58, 59),
+    'distributed': ids(5, 20, 21, *range(23, 35), 46, 47, 48, 56, 58, 59, 60, 61),
+    'full': ids(*range(1, 62)),
 }
 DIAGNOSTICS = ('selective-decoding', 'nested', 'storage')
 

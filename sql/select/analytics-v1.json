@@ -56,10 +56,13 @@
   {
     "id": "Q21",
     "name": "rolling-window",
-    "description": "Find peak high-severity counts across the last 100 events per machine.",
+    "description": "Find peak high-severity counts in a trailing event or time window per machine.",
     "feature": "rolling-window",
-    "featureDescription": "Find peak high-severity counts across the last 100 events per machine.",
-    "sql": "WITH w AS (SELECT cid,sid,sum(CASE WHEN severity_id BETWEEN 4 AND 6 THEN 1 ELSE 0 END) OVER (PARTITION BY cid,sid ORDER BY eventtime,eventid ROWS BETWEEN 99 PRECEDING AND CURRENT ROW) n FROM {table}) SELECT cid,sid,max(n) peak FROM w GROUP BY cid,sid"
+    "featureDescription": "Compare a fixed 100-row window with a trailing five-minute RANGE including timestamp peers.",
+    "sql": "WITH w AS (SELECT cid,sid,sum(CASE WHEN severity_id BETWEEN 4 AND 6 THEN 1 ELSE 0 END) OVER (PARTITION BY cid,sid ORDER BY eventtime,eventid ROWS BETWEEN 99 PRECEDING AND CURRENT ROW) n FROM {table}) SELECT cid,sid,max(n) peak FROM w GROUP BY cid,sid",
+    "variants": {
+      "range-5m": "WITH w AS (SELECT cid,sid,sum(CASE WHEN severity_id BETWEEN 4 AND 6 THEN 1 ELSE 0 END) OVER (PARTITION BY cid,sid ORDER BY eventtime RANGE BETWEEN INTERVAL 5 MINUTES PRECEDING AND CURRENT ROW) n FROM {table}) SELECT cid,sid,max(n) peak FROM w GROUP BY cid,sid"
+    }
   },
   {
     "id": "Q22",
@@ -394,5 +397,75 @@
     "sql": "SELECT eventid FROM {table} WHERE eventtype='http_activity' AND {domain} IN ({domain_list})",
     "layouts": ["map", "nested"],
     "listSizes": [10, 1000, 10000]
+  },
+  {
+    "id": "Q56",
+    "name": "cte-reuse",
+    "description": "Find machines whose total network traffic exceeds the mean for their customer.",
+    "feature": "cte-reuse",
+    "featureDescription": "Compare shared aggregation, different branch filters, repeated subqueries and partition-wide windows.",
+    "sql": "WITH traffic AS (SELECT cid,sid,sum(traffic__bytes) machine_bytes FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid) SELECT m.cid,m.sid,m.machine_bytes,a.total_bytes,a.machines FROM traffic m JOIN (SELECT cid,sum(machine_bytes) total_bytes,count(*) machines FROM traffic GROUP BY cid) a ON m.cid=a.cid WHERE m.machine_bytes*a.machines>a.total_bytes",
+    "variants": {
+      "filtered": "WITH traffic AS (SELECT cid,sid,sum(traffic__bytes) machine_bytes FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid) SELECT m.cid,m.sid,m.machine_bytes,a.total_bytes,a.machines FROM traffic m JOIN (SELECT cid,sum(machine_bytes) total_bytes,count(*) machines FROM traffic WHERE sid<>{machine} GROUP BY cid) a ON m.cid=a.cid WHERE m.cid={customer} AND m.machine_bytes*a.machines>a.total_bytes",
+      "subqueries": "SELECT m.cid,m.sid,m.machine_bytes,a.total_bytes,a.machines FROM (SELECT cid,sid,sum(traffic__bytes) machine_bytes FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid) m JOIN (SELECT cid,sum(machine_bytes) total_bytes,count(*) machines FROM (SELECT cid,sid,sum(traffic__bytes) machine_bytes FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid) t GROUP BY cid) a ON m.cid=a.cid WHERE m.machine_bytes*a.machines>a.total_bytes",
+      "window": "WITH traffic AS (SELECT cid,sid,sum(traffic__bytes) machine_bytes FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid) SELECT cid,sid,machine_bytes,total_bytes,machines FROM (SELECT cid,sid,machine_bytes,sum(machine_bytes) OVER (PARTITION BY cid) total_bytes,count(*) OVER (PARTITION BY cid) machines FROM traffic) w WHERE machine_bytes*machines>total_bytes"
+    }
+  },
+  {
+    "id": "Q57",
+    "name": "boolean-predicates",
+    "description": "Find events on destination port 443 or with severity from 4 through 6.",
+    "feature": "boolean-predicates",
+    "featureDescription": "Compare OR, a negated conjunction and disjoint UNION ALL branches on nullable, overlapping predicates.",
+    "sql": "SELECT eventid FROM {table} WHERE dst_endpoint__port=443 OR severity_id BETWEEN 4 AND 6",
+    "variants": {
+      "negated": "SELECT eventid FROM {table} WHERE NOT (dst_endpoint__port<>443 AND severity_id NOT BETWEEN 4 AND 6)",
+      "disjoint": "SELECT eventid FROM {table} WHERE dst_endpoint__port=443 UNION ALL SELECT eventid FROM {table} WHERE severity_id BETWEEN 4 AND 6 AND (dst_endpoint__port=443) IS NOT TRUE"
+    }
+  },
+  {
+    "id": "Q58",
+    "name": "window-ordering",
+    "description": "Compare adjacent network events and ranks within machine histories.",
+    "feature": "window-ordering",
+    "featureDescription": "Measure sort sharing, reverse order, repartitioning by destination and ranking with ties.",
+    "sql": "SELECT eventid,lag(eventid) OVER (PARTITION BY cid,sid ORDER BY eventtime,eventid) prev_id,lead(eventid) OVER (PARTITION BY cid,sid ORDER BY eventtime,eventid) next_id FROM {table} WHERE eventtype='network_activity'",
+    "variants": {
+      "reverse": "SELECT eventid,lag(eventid) OVER (PARTITION BY cid,sid ORDER BY eventtime,eventid) prev_id,lag(eventid) OVER (PARTITION BY cid,sid ORDER BY eventtime DESC,eventid DESC) next_id FROM {table} WHERE eventtype='network_activity'",
+      "destination": "SELECT eventid,lag(eventid) OVER (PARTITION BY cid,sid ORDER BY eventtime,eventid) prev_id,lead(eventid) OVER (PARTITION BY dst_endpoint__ip ORDER BY eventtime,eventid) next_id FROM {table} WHERE eventtype='network_activity'",
+      "ranks": "SELECT eventid,rank() OVER (PARTITION BY cid,sid ORDER BY severity_id DESC) severity_rank,dense_rank() OVER (PARTITION BY cid,sid ORDER BY severity_id DESC) dense_severity_rank FROM {table} WHERE eventtype='network_activity'"
+    }
+  },
+  {
+    "id": "Q59",
+    "name": "skewed-running-total",
+    "description": "Calculate cumulative traffic by port and by destination endpoint.",
+    "feature": "skewed-running-total",
+    "featureDescription": "Compare an unbounded running sum on a hot port with the same frame on finer partitions.",
+    "sql": "SELECT eventid,sum(traffic__bytes) OVER (PARTITION BY dst_endpoint__port ORDER BY eventtime,eventid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) running_bytes FROM {table} WHERE eventtype='network_activity'",
+    "variants": {
+      "endpoint": "SELECT eventid,sum(traffic__bytes) OVER (PARTITION BY dst_endpoint__ip,dst_endpoint__port ORDER BY eventtime,eventid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) running_bytes FROM {table} WHERE eventtype='network_activity'"
+    }
+  },
+  {
+    "id": "Q60",
+    "name": "full-outer-activity",
+    "description": "Reconcile machines active in each half of the hour.",
+    "feature": "full-outer-activity",
+    "featureDescription": "Preserve both unmatched populations and the matched counts with a full outer join.",
+    "sql": "SELECT coalesce(a.cid,b.cid) cid,coalesce(a.sid,b.sid) sid,a.n first_events,b.n second_events FROM (SELECT cid,sid,count(*) n FROM {table} WHERE eventtime<TIMESTAMP {start}+INTERVAL 30 MINUTES GROUP BY cid,sid) a FULL OUTER JOIN (SELECT cid,sid,count(*) n FROM {table} WHERE eventtime>=TIMESTAMP {start}+INTERVAL 30 MINUTES GROUP BY cid,sid) b ON a.cid=b.cid AND a.sid=b.sid"
+  },
+  {
+    "id": "Q61",
+    "name": "set-membership",
+    "description": "Compare machine activity across the two halves using intersection and difference.",
+    "feature": "set-membership",
+    "featureDescription": "Verify distinct and duplicate-preserving INTERSECT and EXCEPT on the same pair of projected inputs.",
+    "sql": "SELECT cid,sid FROM {table} WHERE eventtime<TIMESTAMP {start}+INTERVAL 30 MINUTES INTERSECT SELECT cid,sid FROM {table} WHERE eventtime>=TIMESTAMP {start}+INTERVAL 30 MINUTES",
+    "variants": {
+      "intersect-all": "SELECT cid,sid FROM {table} WHERE eventtime<TIMESTAMP {start}+INTERVAL 30 MINUTES INTERSECT ALL SELECT cid,sid FROM {table} WHERE eventtime>=TIMESTAMP {start}+INTERVAL 30 MINUTES",
+      "except": "SELECT cid,sid FROM {table} WHERE eventtime<TIMESTAMP {start}+INTERVAL 30 MINUTES EXCEPT SELECT cid,sid FROM {table} WHERE eventtime>=TIMESTAMP {start}+INTERVAL 30 MINUTES",
+      "except-all": "SELECT cid,sid FROM {table} WHERE eventtime<TIMESTAMP {start}+INTERVAL 30 MINUTES EXCEPT ALL SELECT cid,sid FROM {table} WHERE eventtime>=TIMESTAMP {start}+INTERVAL 30 MINUTES"
+    }
   }
 ]

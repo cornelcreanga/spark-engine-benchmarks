@@ -8,7 +8,7 @@ from itertools import count, islice
 
 from analytics_pages import PAGE_IDS, inspect_pages, page_parameters, select_pages
 from analytics_suites import SUITES, selection
-from analytics_diagnostics import (nested_cases, page_geometry, scan_evidence, selective_cases,
+from analytics_diagnostics import (nested_cases, page_geometry, physical_evidence, selective_cases,
                                    trace_summary, coverage, write_csv)
 from analytics_tables import HTTP, LAYOUTS, mixed_variant
 
@@ -154,7 +154,9 @@ class Queries:
                         ranges = json.loads(trace.finish())
                         self.save(label+'-reads.json', ranges)
                         reads = trace_summary(ranges, getattr(self, 'page_groups', []))
-                plan = frame._jdf.queryExecution().executedPlan().toString()
+                physical = frame._jdf.queryExecution().executedPlan()
+                plan = physical.toString()
+                scans, operators = physical_evidence(physical)
                 (self.root/(label+'.plan.txt')).write_text(plan)
                 self.save(label+'-output.json',output)
                 if case == 'base':
@@ -163,7 +165,8 @@ class Queries:
                     self.shared.check_powershell_hunt(feature, output, self.powershell_selection)
                 verdict = reference.check(qid, case, frame, output, collected)
                 summary.append(dict(label=label, query=qid, case=case, table=layout, evidence=details,
-                                    plan=join_evidence(plan), scans=scan_evidence(frame), localReads=reads,
+                                    plan={**join_evidence(plan), **operators},
+                                    scans=scans, localReads=reads,
                                     fingerprint=output['fingerprint'], validation=verdict))
                 self.save('query-validation.json',summary)
         self.save('powershell-hunt-selection.json',self.powershell_selection)
@@ -182,7 +185,7 @@ class Queries:
             for layout, case, template, rendered in cases(query, params, self.shared):
                 layout = {'Q26':'enrichment', 'Q28':'versions', 'Q32':'aligned'}.get(qid, layout)
                 text = self.shared.render_query_sql(dict(query,sql=template),rendered)
-                details = hits.get(qid,{})
+                details = reference.evidence.get((qid,case), hits.get(qid,{}))
                 if 'listSizes' in query:
                     details = dict(listSize=rendered['list_size'], sqlBytes=len(text.encode()),
                                    matchingDomains=len(self.watchlist))
@@ -213,7 +216,8 @@ class Queries:
             raise RuntimeError('No local Hadoop Parquet reads captured for this selection')
         write_csv(self.root/'diagnostics.csv',results)
         self.save('diagnostics.json',dict(selection=self.choice, results=results, unavailable=[
-            'valuesDecoded','valuesSkipped','pagesDecompressed','decoderCpuTime','remoteRequests','remoteBytes'],
+            'valuesDecoded','valuesSkipped','pagesDecompressed','decoderCpuTime','remoteRequests','remoteBytes',
+            'cteMaterializedBytes'],
             notes='Page coverage describes matching rows in the files. Scan schemas are physical plan evidence. '
                   'Task input bytes and CPU include other work and do not establish selective decoding.'))
         self.save('summary.json',dict(queries=len(self.choice['ids']), cases=len(summary)//self.args.repetitions,

@@ -172,20 +172,37 @@ def nested_cases(params, ref, layouts):
             yield 'Q35', layout, case, sql, dict(matches=len(http))
 
 
-def scan_evidence(frame):
-    """Inspect the actual Spark physical scan schema. It does not expose decoder work."""
-    scans = []
-    def walk(node):
+def physical_evidence(root):
+    """Count distinct Spark plan nodes, including scans in pruning subqueries."""
+    scans, seen, operators = [], set(), Counter()
+
+    def walk(node, in_subquery):
+        plan_id = node.id()
+        if plan_id in seen:
+            return
+        seen.add(plan_id)
         kind = node.getClass().getSimpleName()
+        operators[kind] += 1
         if kind in ('BatchScanExec','FileSourceScanExec'):
             schema = node.scan().readSchema() if kind == 'BatchScanExec' else node.requiredSchema()
             scans.append(dict(operator=kind, readSchema=schema.simpleString(),
-                              columnar=node.supportsColumnar()))
-        children = node.children().iterator()
-        while children.hasNext():
-            walk(children.next())
-    walk(frame._jdf.queryExecution().executedPlan())
-    return scans
+                              columnar=node.supportsColumnar(), subquery=in_subquery))
+        # A broadcast reused by the join can be built inside a runtime filter.
+        # Its underlying scan is then absent from the ordinary children.
+        for nodes, nested in ((node.children(), in_subquery), (node.subqueries(), True)):
+            children = nodes.iterator()
+            while children.hasNext():
+                walk(children.next(), nested)
+
+    walk(root, False)
+    aggregates = ('HashAggregateExec', 'ObjectHashAggregateExec', 'SortAggregateExec')
+    return scans, dict(aggregateNodes=sum(operators[k] for k in aggregates),
+                       windowNodes=operators['WindowExec'], sortNodes=operators['SortExec'],
+                       shuffleExchanges=operators['ShuffleExchangeExec'],
+                       subqueryScans=sum(s['subquery'] for s in scans),
+                       reusedExchanges=operators['ReusedExchangeExec'],
+                       reusedSubqueries=operators['ReusedSubqueryExec'],
+                       cacheScans=operators['InMemoryTableScanExec'])
 
 
 def trace_summary(ranges, groups):
@@ -221,16 +238,20 @@ def write_csv(path, results):
     with path.open('w',newline='') as stream:
         writer = csv.writer(stream)
         hit_fields = ['matches','matchingFiles','matchingMapPages','rowsInMatchingPages','valuePageBytes',
-                      'listSize','matchingDomains','sqlBytes','sqlCreationSeconds']
+                      'listSize','matchingDomains','sqlBytes','sqlCreationSeconds',
+                      'windowPartitions','largestWindowRows']
         read_fields = ['files','calls','bytes','uniqueBytes','mapValuePagesTouched','mapValuePageBytes']
+        plan_fields = ['aggregateNodes','subqueryScans','reusedExchanges','reusedSubqueries','cacheScans',
+                       'windowNodes','sortNodes','shuffleExchanges']
         tasks = ['inputBytes','executorCpuNs','shuffleReadBytes','shuffleWriteBytes',
                  'memoryBytesSpilled','diskBytesSpilled','maxTaskPeakExecutionMemoryBytes']
         writer.writerow(['label','outputRows','wallSeconds','columnarScans','totalScans',*hit_fields,
-                         *['local'+k[0].upper()+k[1:] for k in read_fields],*tasks])
+                         *['local'+k[0].upper()+k[1:] for k in read_fields],*tasks,*plan_fields])
         for r in results:
             scans = r['scans']
             writer.writerow([r['label'],r['fingerprint'][0],r['wallSeconds'],
                              sum(s['columnar'] for s in scans),len(scans),
                              *(r['evidence'].get(k) for k in hit_fields),
                              *((r['localReads'] or {}).get(k) for k in read_fields),
-                             *(r['taskMetrics'].get(k) for k in tasks)])
+                             *(r['taskMetrics'].get(k) for k in tasks),
+                             *(r['plan'].get(k) for k in plan_fields)])
