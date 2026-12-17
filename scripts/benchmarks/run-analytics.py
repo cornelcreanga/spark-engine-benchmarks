@@ -5,7 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-from analytics_tables import Tables
+from analytics_tables import Tables, LAYOUTS
 from analytics_queries import Queries
 
 HERE = Path(__file__).resolve().parent
@@ -31,15 +31,58 @@ class Experiment(Tables, Queries, shared.Experiment):
         self.map = str(self.c.table())
         self.shared = shared
         self.lib.jobs.OcsfVariant.register(self.spark._jsparkSession)
+        self.configure_sessions()
         self.assets = HERE/'sql'
         self.prepared = self.root.parent/'prepared.json'
         self.versions = dict(spark=self.spark.version, iceberg=str(self.jvm.org.apache.iceberg.IcebergBuild.version()))
         if not self.spark.version.startswith('4.1.') or self.versions['iceberg'] != '1.12.0':
             raise RuntimeError('Expected Spark 4.1 and Iceberg 1.12.0')
         self.save('manifest.json', dict(**self.versions, phase=args.phase, mode='local '+args.size,
+                  engine=args.engine, comet='1.2.0' if args.engine=='comet' else None,
                   traceReads=args.trace_reads, rotateLayouts=self.rotating, warmups=args.warmups,
                   vectorization=self.spark.conf.get('spark.sql.iceberg.vectorization.enabled'),
                   repetitions=args.repetitions, compression='zstd', profiling=False))
+
+    def configure_sessions(self):
+        if self.args.engine == 'comet':
+            if self.args.phase != 'queries' or self.spark.conf.get('spark.comet.enabled') != 'true':
+                raise RuntimeError('Expected Comet on a queries-only job')
+            # Keep controls, calibration, temporary writes and checks on Spark.
+            self.reader = self.spark.newSession()
+            self.lib.jobs.OcsfVariant.register(self.reader._jsparkSession)
+            self.spark.conf.set('spark.comet.enabled', 'false')
+            if self.reader.conf.get('spark.comet.enabled') != 'true':
+                raise RuntimeError('Comet is disabled for the query session')
+
+    def write_layout(self, key, statement):
+        # The local scheduler reads spark.task.cpus at context creation.
+        # Limit overlapping external sorts only while writing wide layouts.
+        # Keep the JVM, heap, catalog, SQL settings and container limits unchanged.
+        conf = self.spark.sparkContext.getConf()
+        original = int(conf.get('spark.task.cpus', '1'))
+        writer = max(original, 2)
+
+        def restart(cpus):
+            from pyspark.sql import SparkSession
+            self.spark.stop()
+            self.spark = SparkSession.builder.config('spark.task.cpus', str(cpus)).getOrCreate()
+            self.spark.sparkContext.setLogLevel('WARN')
+            self.lib.jobs.OcsfVariant.register(self.spark._jsparkSession)
+            self.configure_sessions()
+            actual = self.spark.sparkContext.getConf()
+            if actual.get('spark.task.cpus') != str(cpus):
+                raise RuntimeError('Unexpected Spark task CPU setting')
+            for k,v in conf.getAll():
+                if (k.startswith('spark.sql.') or k=='spark.master') and actual.get(k) != v:
+                    raise RuntimeError('Spark configuration drift: '+k)
+
+        if writer != original:
+            restart(writer)
+        try:
+            self.measured('prepare-'+key, lambda: self.sql(statement).collect(), taskCpus=writer)
+        finally:
+            if writer != original:
+                restart(original)
 
     def run(self):
         if self.args.phase == 'generate':
@@ -59,9 +102,11 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--phase', choices=['generate','prepare','queries','all'], default='all')
     parser.add_argument('--size', choices=['s','smoke'], default='smoke')
+    parser.add_argument('--engine', choices=['oss','comet'], default='oss')
     parser.add_argument('--query-ids', default='')
     parser.add_argument('--suite', action='append')
     parser.add_argument('--trace-reads', action='store_true')
+    parser.add_argument('--only-layout', choices=LAYOUTS[1:])
     parser.add_argument('--rotate-layouts', action='store_true')
     parser.add_argument('--warmups', type=int, choices=[0,1], default=0)
     parser.add_argument('--repetitions', type=int, default=1)

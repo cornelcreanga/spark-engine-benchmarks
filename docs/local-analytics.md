@@ -3,7 +3,7 @@
 The [query catalog](query-catalog.md) explains what each query returns, why
 it is included, which queries to compare and what to inspect in the results.
 
-Run **61 queries in 116 cases** over one hour of synthetic OCSF events. The suite
+Run **61 queries in 124 cases** over one hour of synthetic OCSF events. The suite
 checks the data model, joins and SQL results on local Spark 4.1.4 and Iceberg
 1.12.0. It uses a fresh Hadoop catalog inside a local Docker volume mount.
 The existing [Minikube prototype](minikube.md) and its 15-query registry remain
@@ -18,6 +18,12 @@ Open [analytics-v1.sql](../sql/schema/analytics-v1.sql) for the complete
 and sort orders. Use a fresh Iceberg catalog for this standalone schema.
 The benchmark launcher creates and populates its own tables. Its per-run
 `prepared.json` lives under the ignored `build/` directory.
+
+**Regenerate for revision 2.** See the [S observations and redesigned queries](analytics-observations.md).
+The generator version now includes `analytics-v1-r2`, which changes the input
+fingerprint. The schema remains `analytics-v1`. Use a new output directory or fresh catalog
+namespace. The launcher rejects older inputs. Preserve those snapshots for
+reproducing earlier measurements with the corresponding code.
 
 ## Run locally
 
@@ -46,14 +52,14 @@ python3 scripts/benchmarks/local-analytics.py --phase queries --output build/ana
 | Suite | Query IDs | Cases per repetition | Purpose |
 |---|---:|---:|---|
 | `smoke` | 10 | 17 | Check representative SQL, joins, layout compatibility and page metadata |
-| `core` | 25 | 45 | Routine comparison of scans, late materialization, analytical SQL, joins and complex data |
+| `core` | 25 | 53 | Routine comparison of scans, late materialization, analytical SQL, joins and complex data |
 | `page-index` | 5 | 5 | Q49–Q53 with optional Trino off/on verification |
-| `selective-decoding` | 8 | 42 | Vary selectivity, density within the same pages, locality, Top N width and predicate order |
+| `selective-decoding` | 8 | 50 | Vary selectivity, density within the same pages, locality, Top N width and predicate order |
 | `nested` | 10 | 52 | Compare four representations, including one leaf vs the full HTTP object and header names vs full headers |
-| `storage` | 3 | 19 | Metadata, point lookups, projection width, Bloom and dictionary controls |
+| `storage` | 3 | 27 | Metadata, point lookups, projection width, Bloom and dictionary controls |
 | `windows` | 6 | 14 | Q05, Q21, Q28, Q56, Q58 and Q59, including the comparison cases without windows |
 | `distributed` | 23 | 34 | Inspect joins, windows, set operations, exchanges, shuffle and spill using the local Spark runner |
-| `full` | 61 | 116 | All standard cases. Default when no selection is given |
+| `full` | 61 | 124 | All standard cases. Default when no selection is given |
 
 Q54 replaces Q46 in `core` so the routine selection stays at 25 IDs. Use
 `distributed` or `full` for Q46's complete ordering across partitions. Its
@@ -67,11 +73,11 @@ their extra variants. Use `--query-ids` separately to run original cases by ID.
 See the [exact selections](../scripts/benchmarks/analytics_suites.py).
 
 ```bash
-# Reuse the warehouse prepared above. These two suites give 30 IDs and 50 Spark cases.
+# Reuse the warehouse prepared above. These two suites give 30 IDs and 58 Spark cases.
 python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
   --suite core --suite page-index --trino-page-index --repetitions 2
 
-# All 61 IDs and 52 additional diagnostic cases, for 168 Spark cases per repetition.
+# All 61 IDs and 52 additional diagnostic cases, for 176 Spark cases per repetition.
 python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
   --suite full --suite selective-decoding --suite nested --suite storage --trace-reads
 ```
@@ -99,12 +105,14 @@ usage between phases. The default `--phase all` also works in a fresh directory.
 python3 scripts/benchmarks/local-analytics.py --size s --phase generate --output build/analytics/s
 python3 scripts/benchmarks/local-analytics.py --size s --phase prepare --output build/analytics/s
 python3 scripts/benchmarks/local-analytics.py --size s --phase queries --output build/analytics/s \
-  --suite full --warmups 1 --repetitions 5
+  --suite full --vectorized --repetitions 2
 ```
 
 Local S requests eight CPUs, an 18 GiB container limit and a 14 GiB JVM heap.
 Separate generation and preparation jobs use two CPU slots per task. Separate
-query jobs use one. The local warehouse retains the original and sorted MAP
+query jobs use one. The example requests vectorized Iceberg reads, two
+measured executions per standard case and zero warm-ups (248 measurements).
+Inspect each scan's columnar flag to verify actual plan coverage. The local warehouse retains the original and sorted MAP
 snapshots and six join tables. Budget space for both MAP snapshots, the join
 tables, one additional full layout and Spark shuffle and spill. Check actual
 usage before running on a shared disk.
@@ -119,8 +127,27 @@ this workflow on the 10,000-event fixture, use `--rotate-layouts` in every
 phase. The extra reader diagnostics, stream tracing and paired Trino check
 require the default smoke workflow with all layouts retained.
 
+Wide sorts can exhaust memory with eight concurrent writers in a 14 GiB
+heap. When a rotating query job prepares a layout, the launcher restarts
+the local Spark context in the same JVM with at least two CPU slots per
+writer. It restores the original task allocation and verifies the SQL
+settings before measuring. Preparation stays outside query timings.
+
+To retry one derived layout, use the same prepared directory, vectorization
+setting and repetition count. The following command runs only the ten MIXED
+cases in a new run directory. The previous run remains intact. Match source
+snapshot IDs, query parameters, control fingerprints and measurement
+settings before reporting the results of separate attempts together.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --size s --phase queries --output build/analytics/s \
+  --only-layout mixed --vectorized --repetitions 2
+```
+
 The scale checks compare distributed fingerprints to controls over the
 pre-sort MAP and pinned join inputs. Equivalent cases share a control.
+Q14, Q17, Q22, Q60 and Q61 also check output cardinalities. Q31 compares
+the sum of group counts with the independently measured HTTP overlap.
 Q29 checks exact machine rates and percentile rank. Q54 verifies the actual
 returned subset against the customer and event IDs. Q46 checks partition
 ordering and boundaries outside timing. This differential check shares
@@ -128,6 +155,48 @@ Spark SQL semantics with the measured run. Keep the independent small
 Python reference as a separate correctness check. Warm-ups are recorded
 separately and excluded from the measured summary. Local timings describe
 one machine. See [GKE](gke.md#analytics-s-pilot) for a distributed deployment.
+
+## Compare Apache DataFusion Comet locally
+
+Use the prepared directory from the OSS run. This experimental SELECT profile
+uses Comet 1.2.0 for Spark 4.1.4 and Iceberg 1.12.0. It is separate from the
+[compaction profile](engines.md). First run the selected queries against the
+small fixture to check compatibility. The launcher checks the Comet JAR against
+a pinned SHA-512 digest.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --size s --phase queries --output build/analytics/s \
+  --engine comet --suite full --vectorized --repetitions 2
+```
+
+Both S jobs have eight local CPU slots and an 18 GiB container limit. Comet
+uses an 8 GiB JVM heap and 6 GiB of Spark off-heap memory. OSS uses a 14 GiB
+heap. The Comet run uses its shuffle manager and ZSTD for shuffle and native
+spill. Calibration, reference queries and temporary layout writes run in a
+separate Spark SQL session with Comet disabled. The two sessions share a
+Spark context. Spark still handles unsupported operators in measured queries.
+
+Compare runs by case and repetition. Check snapshot IDs, literal selections,
+logical fingerprints, physical layout sizes and validation outcomes. Rotated
+layouts are rebuilt from the same sorted MAP and have new snapshot IDs.
+Q29 allows approximate values and Q54 allows any valid subset. Retain the
+per-case checks for these two queries when comparing fingerprints.
+
+In `diagnostics.json`, `scans[].nativeScanExecuted` requires a positive Comet
+Iceberg output-row, byte or split counter. Check each scan of a join.
+`plan.cometOperators` lists the operators and their available runtime metrics.
+The runner reads the Spark 4.1 RDD execution used for hashing after timing,
+or the collect execution for Q19 and Q54. A native scan does not establish
+native execution of every expression. Stream tracing and paired Trino runs
+use the OSS launcher.
+
+Check the names of the Q28 and Q34 inputs when interpreting fallback.
+Comet 1.2.0 checks for an Iceberg metadata table by name suffix, including
+`history`. In a local S run this disabled native scans of the ordinary
+`enrichment_history` and `machine_inventory_history` tables. A separate
+read-only check of the same files and snapshots under names ending in
+`_versions` produced native scans for both. Keep alternate-name measurements
+separate from results for the standard schema.
 
 ## Five implementation phases
 
@@ -164,10 +233,23 @@ byte-targeted generation may have a different mix.
 The class weights and correlations are synthetic. The inherited public profile
 supplies process details and the 5% PowerShell stress setting. There are 64
 launches and 16 exits per block. Forty sessions contain a linked DNS, network
-and HTTP sequence. Sixteen have no network events, providing positive anti-join
-cases. Findings reference the originating launch. Repeated domains, varying
+and HTTP sequence. Eight connect without a lookup, eight look up a name without
+connecting and eight do neither. Linked events are spaced 1–2,000 ms apart.
+An explicit process exit is 59,999 ms after launch. This keeps both fast and
+delayed contacts in the data. Findings reference the originating launch. Repeated domains, varying
 ports and heavy-tailed sizes exercise groupings and filters. HTTP headers include
 absent values, empty arrays and arrays up to 128 elements.
+
+Machines with a `sid` beginning with `0` report only before minute 30. Those
+beginning with `1` report only from minute 30. Other machines can report
+throughout the hour. The generator reserves the final minute of each reporting
+interval for the rest of the session. This keeps both unmatched populations
+for Q60 and Q61 as activity grows.
+
+Q11 uses inert synthetic command text. Starting at session zero, every 65,536th
+launch gets a matching 120-character argument. Starting at session one, every
+4,096th gets a 119-character near miss. These override the usual executable
+selection and propagate to the associated events. No command is executed.
 
 ### 2. Freeze promoted fields
 
@@ -231,6 +313,21 @@ Q06 and Q13 use two observed HTTP keys. The inherited template names
 | Q57 | Equivalent Boolean predicates with overlapping and null inputs |
 | Q58–Q59 | Window ordering, ranking ties, repartitioning and cumulative sums under skew |
 | Q60–Q61 | Full outer reconciliation and distinct or duplicate-preserving intersection and difference |
+
+## Checking selectivity after generation
+
+Use the following evidence before comparing runtimes on a new profile.
+Generation checks are in `prepared.json` under `distribution`. Calibration and
+footer inspection run outside query timing.
+
+| Query | Evidence and selection rule |
+|---|---|
+| Q11 | `powershell-hunt-selection.json` records eligible launches and expected and actual hits. Require one hit per started block of 65,536 sessions. The cap is 0.1% of eligible launches with a minimum allowance of one row for the tiny fixture. |
+| Q14 | `correlation` counts Q04 identities, those with DNS, those ordered within the five-minute launch window, rapid contacts and DNS-only identities. The analytics runner adds a first-contact delay of 0–1,000 ms after the first lookup. The standalone 15-query registry retains its original five-minute test. |
+| Q17 | Order active customers by event count then `cid`. Take zero-based positions floor(N/4), floor(N/2) and floor(3N/4). For each, take the smallest UUID at or above the prefix `4`, `8` or `b`, respectively, and below `d`. Reuse it for all four stages. `point-selection.json` reports the targets, ranks and eligible files and row groups using customer partitions and Parquet bounds. Missing statistics leave candidates eligible. Compare with observed reads separately. |
+| Q22 | Group by alphanumeric path extension and lowercase filename. Consider observed thresholds of at least two hits that reject some names. Prefer thresholds keeping at least 1,000 names, then the suffix with the most names before filtering, then the threshold closest to keeping 60%. Break ties by suffix and threshold. `filename-selection.json` records the counts. Inputs above 50,000 rows must meet the 1,000-name floor. |
+| Q31 | `httpJoins` reports HTTP rows for each join independently and together. Inventory must be more selective. Q24, Q31 and Q33 share the region with the most events on critical machines, breaking ties by region name. |
+| Q60 and Q61 | `halfHour` records the three machine populations and both duplicate-preserving cardinalities. Preparation requires all three populations and extra copies for both `ALL` cases. |
 
 ## Early stopping and domain watchlists
 
@@ -360,7 +457,7 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/pages \
 ```
 
 Add `--phase queries` to reuse this prepared warehouse. Omit `--query-ids`
-to run all 116 Spark cases before the five Trino comparisons. The standard
+to run all 124 Spark cases before the five Trino comparisons. The standard
 Spark run includes the five queries and file checks. The extra Trino step
 requires `--trino-page-index`.
 
@@ -407,7 +504,7 @@ requires a separate measurement.
 - Under each run, inspect `status.json`, `summary.json`, `query-validation.json`,
   rendered SQL, plans, calibrated parameters, per-case output and
   `executions.jsonl`. Check the status as well as the number of validated cases.
-  Two repetitions of the full suite produce 232 Spark query executions.
+  Two repetitions of the full suite produce 248 Spark query executions.
   `suite-selection.json` records the selection. `diagnostics.csv` gives one row
   per execution. `diagnostics.json` includes the scan schemas and task counters.
 - A bounded Python calculation reads the pinned MAP and join inputs and checks
@@ -416,8 +513,8 @@ requires a separate measurement.
   opaque attribute digest with Spark. These fingerprints are probabilistic.
   Ordered queries also compare complete ordered rows outside timing. Q29 allows
   10% count error (at least one machine) and a p95 rank within two percentage
-  points including ties. Q11 may have no matches on benign data. Positive and
-  negative regex fixtures run separately. Q15 must be empty.
+  points including ties. Q11 must return the generated positive examples.
+  Positive and negative regex fixtures run separately. Q15 must be empty.
 - Timings cover SQL execution through full result consumption and hashing.
   Calibration, reference checks and plan capture run separately. The local
   launcher uses ZSTD, disables vectorized Iceberg reads by default and disables adaptive execution,
@@ -426,8 +523,12 @@ requires a separate measurement.
 - Use these results for correctness and plan diagnostics. The local sort target
   is 8 MiB. Cold-cache and multi-node comparisons require separate runs. The
   Python reference collects inputs on the driver and rejects fixtures over
-  50,000 rows. Distributed validation, additional engines and performance trials
-  remain [future work](benchmark-roadmap.md).
+  50,000 rows. The [S profile](#run-the-s-profile) uses distributed controls.
+  See the [roadmap](benchmark-roadmap.md) for additional comparisons.
+
+The dated results below use the original generator. See the [revision 2
+checks](analytics-observations.md#what-changed-when-we-regenerated-the-fixture)
+for the current input.
 
 ## Page index validation, 13 December 2026
 

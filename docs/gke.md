@@ -102,7 +102,7 @@ python3 scripts/benchmarks/gke-map-select.py watch --connection infrastructure/g
 
 Use the original preparation manifest for subsequent query jobs. The runner
 checks the generator fingerprint, all snapshots, tags and schemas. It runs
-the 116 standard cases unless `--query-ids` restricts the selection. See
+the 124 standard cases unless `--query-ids` restricts the selection. See
 [scale validation](local-analytics.md#run-the-s-profile). As in the local
 fixture, adaptive execution and Iceberg vectorization are disabled. The
 MAP-only settings below apply to `--size smoke` and `--size full`.

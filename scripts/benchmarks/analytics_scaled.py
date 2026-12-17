@@ -5,7 +5,9 @@ from analytics_reference import check_estimates, fingerprint
 
 def reference_case(qid, case):
     """Choose one control for equivalent cases, independent of physical layout."""
-    if qid in ('Q17', 'Q55', 'Q57') or (qid == 'Q56' and case != 'filtered') or (
+    if qid == 'Q17':
+        return qid, case.split('-')[0] + '-base'
+    if qid in ('Q55', 'Q57') or (qid == 'Q56' and case != 'filtered') or (
             qid == 'Q58' and case == 'reverse'):
         return qid, 'base' if qid != 'Q55' else 'in-10'
     return {'Q32': 'Q25', 'Q33': 'Q24'}.get(qid, qid), case
@@ -49,8 +51,19 @@ class ScaleReference:
         self.controls = {}
         src = state['tables']['map']
         self.source = f"{src['table']} VERSION AS OF {src['inputSnapshot']}"
-        self.rows = state['distribution']['rows']
+        distribution = state['distribution']
+        self.rows = distribution['rows']
+        self.enriched_http = distribution['httpJoins']['both']
+        halves = distribution['halfHour']
+        self.cardinality = {
+            ('Q14','base'): distribution['correlation']['rapid'],
+            ('Q60','base'): halves['firstOnly'] + halves['secondOnly'] + halves['both'],
+            ('Q61','base'): halves['both'], ('Q61','except'): halves['firstOnly'],
+            ('Q61','intersect-all'): halves['intersectAll'], ('Q61','except-all'): halves['exceptAll'],
+        }
         ids = set(app.choice['ids'])
+        if 'Q22' in ids:
+            self.cardinality['Q22','base'] = min(100, app.filename_selection['kept'])
         if 'Q29' in ids:
             self.rates = sorted(r.n for r in app.sql(
                 f'SELECT count(*) n FROM {self.source} GROUP BY sid').collect())
@@ -87,6 +100,11 @@ class ScaleReference:
             rows = frame.collect()  # Each of these templates has LIMIT 100.
             self.ordered[key] = rows
             result = fingerprint(rows)
+        elif qid == 'Q31':
+            rows = frame.collect()  # At most 12 departments × 65 classifications.
+            if sum(row.n for row in rows) != self.enriched_http:
+                raise RuntimeError('Q31 group counts disagree with prepared HTTP join selectivity')
+            result = fingerprint(rows)
         else:
             result = self.app.consume(frame)['fingerprint']
         self.hashes[key] = result
@@ -109,6 +127,9 @@ class ScaleReference:
                     raise RuntimeError('Q54 returned a row outside the filtered input')
             return dict(eligibleRows=self.eligible, validatedRows=len(ids), orderRequired=False)
         key = reference_case(qid, case)
+        expected = 1 if qid == 'Q17' else self.cardinality.get(key)
+        if expected is not None and int(output['fingerprint'][0]) != expected:
+            raise RuntimeError(f'{qid} {case} disagrees with the prepared cardinality')
         if self.hashes[key] != output['fingerprint']:
             raise RuntimeError(f'{qid} {case} differs from control {key}')
         if key in self.ordered and (collected if collected is not None else frame.collect()) != self.ordered[key]:

@@ -222,7 +222,8 @@ class Reference:
                 out[4].append((*key, len(contacts)))
                 if key in dns:
                     resolved = min(e.eventtime for e in dns[key])
-                    if first <= resolved < first + five and min(contacts) < first + five:
+                    if (first <= resolved <= min(contacts) < first + five
+                            and min(contacts) - resolved <= timedelta(seconds=1)):
                         out[14].append((*key, first, resolved, min(contacts), len(dns[key]), len(contacts)))
         previous = {}
         out[5] = []
@@ -252,7 +253,12 @@ class Reference:
         out[15] = []
         out[16] = [(len(events),)]
         out[16, 'numeric'] = [(sum(e.activity_id for e in events), sum(e.severity_id for e in events))]
-        out[17] = [(e.eventid, e.attributes) for e in events if e.eventid == p['id'][1:-1]]
+        for tier,point in p.get('points', {}).items():
+            rows = [(e.eventid, e.attributes) for e in events if e.eventid == point['id']]
+            if len(rows) != 1:
+                raise RuntimeError('Q17 requires exactly one row per target')
+            for stage in ('base','tenant','kind','machine'):
+                out[17,tier+'-'+stage] = rows
         out[18] = out[7]
         for width in (2, 20, 200):
             out[18, str(width)] = [r[:width] for r in out[7]]
@@ -282,9 +288,11 @@ class Reference:
             machines = group(events, machine)
             out[21] = [(*key, peak(rows)) for key, rows in machines.items()]
             out[21,'range-5m'] = [(*key, time_peak(rows)) for key, rows in machines.items()]
-        files = Counter(e.file__name.lower() for e in by_type['file_activity']
-                        if e.file__path.endswith(p['file_pattern'][2:-1]))
-        out[22] = sorted(((k, v) for k,v in files.items() if v >= 2), key=lambda r: (-r[1], r[0]))[:100]
+        if 'file_pattern' in p:
+            files = Counter(e.file__name.lower() for e in by_type['file_activity']
+                            if e.file__path.endswith(p['file_pattern'][2:-1]))
+            out[22] = sorted(((k, v) for k,v in files.items() if v >= p['file_min']),
+                             key=lambda r: (-r[1], r[0]))[:100]
         self.rates = sorted(Counter(e.sid for e in events).values())
         out[30] = [(*row[:3], 0, row[3]) for row in out[1]]
         out[30] += counts((e.cid, e.eventtype, None, 1) for e in events)
@@ -309,7 +317,7 @@ class Reference:
         for q in (25, 31):
             risks = defaultdict(list)
             for e in events:
-                if e.eventid in scores and (q == 25 or e.eventtype == 'http_activity'):
+                if e.eventid in scores and (q == 25 or (e.eventtype == 'http_activity' and machine(e) in selected)):
                     x = scores[e.eventid]
                     risks[e.cid if q == 25 else fleet[machine(e)].department, x.classification].append(x.risk_score)
             out[q] = [(*k, len(v), sum(v)) for k,v in risks.items()]

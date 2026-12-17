@@ -22,7 +22,7 @@ public final class Generator {
                 + "-"
                 + OcsfCatalog.INSTANCE.catalogSha256
                 + (c.calibrated() ? "-calibrated-v1" : "")
-                + (AnalyticsEvents.enabled(c) ? "-analytics-v1" : "");
+                + (AnalyticsEvents.enabled(c) ? "-analytics-v1-r2" : "");
     }
 
     public static void prepare(SparkSession spark, Config config) throws Exception {

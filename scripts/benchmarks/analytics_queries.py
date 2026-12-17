@@ -6,10 +6,10 @@ import time
 from collections import Counter
 from itertools import count, islice
 
-from analytics_pages import PAGE_IDS, distributed_pages, inspect_pages, page_parameters, select_pages
+from analytics_pages import PAGE_IDS, distributed_pages, inspect_pages, page_parameters, point_candidates, select_pages
 from analytics_suites import SUITES, selection
 from analytics_diagnostics import (nested_cases, page_geometry, physical_evidence, selective_cases,
-                                   trace_summary, coverage, write_csv)
+                                   trace_summary, coverage, write_csv, consumed_plan)
 from analytics_tables import HTTP, LAYOUTS, mixed_variant
 
 
@@ -19,7 +19,21 @@ def suite(folder):
         queries.extend(json.loads((folder/path).read_text()))
     if tuple(q['id'] for q in queries) != SUITES['full']:
         raise ValueError('Query registry must match the full suite in ID order')
+    for query in queries:
+        if 'analyticsPredicate' in query:
+            query['sql'] += ' AND ' + query.pop('analyticsPredicate')
+            query['description'] += ' Require the first contact within one second after the first lookup.'
     return queries
+
+
+def restrict_layout(queries, choice, layout):
+    """Select the cases for a single derived representation on a rotating run."""
+    if layout not in LAYOUTS[1:] or choice['diagnostics']:
+        raise ValueError('Layout retries require a standard derived layout')
+    ids = [q['id'] for q in queries if q['id'] in choice['ids'] and layout in q.get('layouts', [])]
+    if not ids:
+        raise ValueError('No selected queries use this layout')
+    return dict(choice, ids=ids, onlyLayout=layout)
 
 
 def domain_lists(domains, sizes):
@@ -43,21 +57,69 @@ def join_evidence(plan):
                 eventIdExchanges=len(re.findall(r'Exchange hashpartitioning\(eventid#', plan)))
 
 
+def point_panel(app, source, tiers):
+    """Return one row per volume quartile boundary, using one bounded aggregate per customer."""
+    candidates = ','.join(
+        f"min(if(eventid>='{pivot}' AND eventid<'d',struct(eventid,sid,eventtype,_file),null)) AS {tier}"
+        for tier,pivot in zip(tiers,'48b',strict=True))
+    rows = app.sql(f"""SELECT cid,count(*) n,{candidates} FROM {source}
+                       GROUP BY cid ORDER BY n,cid""").collect()
+    if len(rows) < len(tiers):
+        raise RuntimeError('Q17 requires at least three customers')
+    panel = {}
+    for i,tier in enumerate(tiers,1):
+        rank = i*len(rows)//4
+        row = rows[rank]
+        point = row[tier]
+        if not point:
+            raise RuntimeError('No interior UUID for Q17 ' + tier)
+        panel[tier] = dict(cid=row.cid, customerRows=row.n, customerRank=rank+1,
+                           id=point.eventid, sid=point.sid, kind=point.eventtype, path=point['_file'])
+    return panel
+
+
+def filename_selection(app, source, small):
+    """Use a histogram so the driver never receives all file names or occurrence counts."""
+    row = app.sql(f"""WITH names AS (
+        SELECT regexp_extract(file__path,'[.]([a-zA-Z0-9]+)$',1) suffix,
+               lower(file__name) filename,count(*) hits
+        FROM {source} WHERE eventtype='file_activity' GROUP BY 1,2),
+        frequencies AS (
+            SELECT suffix,hits,count(*) n FROM names WHERE suffix<>'' GROUP BY suffix,hits),
+        thresholds AS (
+            SELECT suffix,hits,sum(n) OVER (PARTITION BY suffix) total,
+                   sum(n) OVER (PARTITION BY suffix ORDER BY hits DESC) kept FROM frequencies)
+        SELECT suffix,hits,total,kept,total-kept rejected FROM thresholds
+        WHERE hits>=2 AND kept<total
+        ORDER BY (kept>=1000) DESC, total DESC, abs(5*kept-3*total), suffix,hits LIMIT 1""").first()
+    if not row or (not small and row.kept < 1000):
+        raise RuntimeError('Q22 needs a selective HAVING with at least 1,000 survivors on scaled inputs')
+    return row.asDict()
+
+
 class Queries:
     distributed = False
 
     def selected(self):
         queries = suite(self.assets)
         self.choice = selection(getattr(self.args, 'suite', None), self.args.query_ids)
+        only = getattr(self.args, 'only_layout', None)
+        if only:
+            if not self.rotating:
+                raise ValueError('Layout retries require rotating layouts')
+            self.choice = restrict_layout(queries, self.choice, only)
         self.save('suite-selection.json', self.choice)
         self.save('query-suite.json', queries)
         return [q for q in queries if q['id'] in self.choice['ids']]
 
-    def calibration(self, queries):
+    def calibration(self, queries, state):
         self.check_regex_fixtures()
         self.late_filter = self.choose_late_filter()
         self.zero_match = self.choose_zero_match()
         self.powershell_selection = self.powershell_population()
+        self.powershell_selection.update(expectedMatches=(state['sessions'] + 65_535) // 65_536,
+            note='One positive per 65,536 launches, including one on the small correctness fixture.')
+        self.save('powershell-hunt-selection.json', self.powershell_selection)
         self.save('late-filter-selection.json', self.late_filter)
         self.save('zero-match-selection.json', self.zero_match)
         source = self.views['map']
@@ -75,22 +137,19 @@ class Queries:
         # These roles are template placeholders only. No physical shredding claim.
         self.save('http-keys.json', list(keys.values()))
         params = self.parameters(keys, False)
-        probe = self.sql(f'SELECT eventid,cid,sid,eventtype FROM {source} ORDER BY eventid LIMIT 1').first()
-        region = self.sql(f"""SELECT region,count(*) n FROM {self.views['inventory']} m JOIN {source} e
-                ON e.cid=m.cid AND e.sid=m.sid WHERE is_critical GROUP BY region ORDER BY n DESC,region""").first()
-        if not region:
-            raise RuntimeError('No matching critical machine for Q24')
-        file = self.sql(f"""SELECT file__name,count(*) n FROM {source} WHERE eventtype='file_activity'
-                        GROUP BY file__name HAVING count(*)>=2 ORDER BY n DESC,file__name LIMIT 1""").first()
-        if not file:
-            raise RuntimeError('No recurring filename for Q22')
         lit = self.shared.literal
         params.update(self.views)
-        params.update(id=lit(probe.eventid), cid=lit(probe.cid), sid=lit(probe.sid),
-                      kind=lit(probe.eventtype), region=lit(region.region),
-                      chosen_domain=lit(keys['shredded']['value']),
-                      file_pattern=lit('%.'+file.file__name.rsplit('.',1)[-1]))
+        distribution = state['distribution']
+        params.update(region=lit(distribution['httpJoins']['region']),
+                      chosen_domain=lit(keys['shredded']['value']))
         for query in queries:
+            if 'points' in query:
+                params['points'] = point_panel(self, source, query['points'])
+            if query['id'] == 'Q22':
+                selected = filename_selection(self, source, distribution['rows'] <= 50000)
+                self.filename_selection = selected
+                self.save('filename-selection.json', selected)
+                params.update(file_pattern=lit('%.'+selected['suffix']), file_min=selected['hits'])
             if 'listSizes' in query:
                 lists = domain_lists((r.domain for r in rows), query['listSizes'])
                 self.watchlist = set(lists[min(lists)])
@@ -99,26 +158,33 @@ class Queries:
                 self.save('domain-list-selection.json', dict(
                     sizes=list(lists), matchingDomains=sorted(self.watchlist),
                     httpRows=sum(r.n for r in rows), matchingRows=sum(r.n for r in rows if r.domain in self.watchlist)))
-        if any(q['id'] in PAGE_IDS for q in queries):
+        pages = any(q['id'] in PAGE_IDS for q in queries)
+        if pages:
             if self.distributed:
-                total = self.stats(self.map)['rows']
-                self.page_selection = distributed_pages(self, source, total)
-                paths = {r[0] for r in self.sql(f'SELECT file_path FROM {self.map}.files').collect()}
+                self.page_selection = distributed_pages(self, source, distribution['rows'])
             else:
                 events = self.sql(f'SELECT eventid,eventtime,eventtype,cid,sid,_file path,_pos pos FROM {source}').collect()
-                total = len(events)
                 self.page_selection = select_pages(events)
                 self.locations = {e.eventid:(e.path,e.pos) for e in events}
-                paths = {e.path for e in events}
             self.save('page-index-selection.json', self.page_selection)
-            groups = inspect_pages(self, paths, 'selective-decoding' in self.choice['diagnostics'])
+            params.update(page_parameters(self.page_selection, lit))
+        if pages or 'points' in params:
+            snapshot = state['tables']['map']['snapshot']
+            partitions = dict(self.sql(f"""SELECT file_path,partition FROM {self.map}.files
+                                      VERSION AS OF {snapshot} WHERE content=0""").collect())
+            groups = inspect_pages(self, partitions, 'selective-decoding' in self.choice['diagnostics'],
+                                   points='points' in params, pages_required=pages)
             self.page_groups = groups
             if 'selective-decoding' in self.choice['diagnostics']:
                 self.geometry = page_geometry(groups, self.locations)
-            if sum(g['rows'] for g in groups) != total:
-                raise RuntimeError('Page index inventory disagrees with the pinned row count')
-            self.save('page-index-pages.json', groups)
-            params.update(page_parameters(self.page_selection, lit))
+            if sum(g['rows'] for g in groups) != distribution['rows']:
+                raise RuntimeError('Row group inventory disagrees with the pinned row count')
+            if pages:
+                self.save('page-index-pages.json', groups)
+            if 'points' in params:
+                self.point_stats = {tier:point_candidates(groups, partitions, point)
+                                    for tier,point in params['points'].items()}
+                self.save('point-selection.json', dict(points=params['points'], stages=self.point_stats))
         self.save('parameters.json',params)
         return params
 
@@ -127,7 +193,7 @@ class Queries:
         queries = self.selected()
         if not self.distributed and state['distribution']['rows'] > 50000:
             raise ValueError('The local reference is bounded to 50,000 rows')
-        params = self.calibration(queries)
+        params = self.calibration(queries, state)
         if self.distributed:
             from analytics_scaled import ScaleReference
             reference = ScaleReference(self, state, params)
@@ -150,7 +216,7 @@ class Queries:
 
                 def execute():
                     start = time.perf_counter()
-                    frame = self.sql(text)
+                    frame = self.reader.sql(text) if self.args.engine=='comet' else self.sql(text)
                     if qid == 'Q55':
                         details['sqlCreationSeconds'] = time.perf_counter() - start
                     if qid in ('Q19','Q54'):
@@ -174,7 +240,8 @@ class Queries:
                         ranges = json.loads(trace.finish())
                         self.save(label+'-reads.json', ranges)
                         reads = trace_summary(ranges, getattr(self, 'page_groups', []))
-                physical = frame._jdf.queryExecution().executedPlan()
+                physical = (consumed_plan(frame._jdf, collected is not None)
+                            if self.args.engine=='comet' else frame._jdf.queryExecution().executedPlan())
                 plan = physical.toString()
                 scans, operators = physical_evidence(physical)
                 (self.root/(label+'.plan.txt')).write_text(plan)
@@ -195,7 +262,8 @@ class Queries:
         self.report(state, summary)
 
     def rotating_workload(self, queries, params, reference, state):
-        for layout in LAYOUTS:
+        only = self.choice.get('onlyLayout')
+        for layout in ((only,) if only else LAYOUTS):
             batch = [dict(q, layouts=[layout]) for q in queries if layout in q.get('layouts',['map'])]
             if not batch:
                 continue
@@ -209,7 +277,7 @@ class Queries:
         hits = {}
         if 'selective-decoding' in self.choice['diagnostics']:
             pages, _, mapping = self.geometry
-            for number in (10,15,17,51):
+            for number in (10,15,51):
                 hits[f'Q{number:02}'] = coverage([r[0] for r in reference.expected[number]], pages, mapping)
             hits['Q09'] = hits['Q10']
             hits['Q52'] = coverage([r[0] for r in reference.expected[52,'payload']], pages, mapping)
@@ -219,6 +287,11 @@ class Queries:
                 layout = {'Q26':'enrichment', 'Q28':'versions', 'Q32':'aligned'}.get(qid, layout)
                 text = self.shared.render_query_sql(dict(query,sql=template),rendered)
                 details = reference.evidence.get((qid,case), hits.get(qid,{}))
+                if 'points' in query:
+                    tier, stage = case.split('-')
+                    details = dict(params['points'][tier], **self.point_stats[tier][stage])
+                    if 'selective-decoding' in self.choice['diagnostics']:
+                        details.update(coverage([details['id']], pages, mapping))
                 if 'listSizes' in query:
                     details = dict(listSize=rendered['list_size'], sqlBytes=len(text.encode()),
                                    matchingDomains=len(self.watchlist))
@@ -285,7 +358,13 @@ def layout_fields(layout, params, shared):
 def cases(query, params, shared):
     for layout in query.get('layouts',['map']):
         values = layout_fields(layout,params,shared)
-        if 'listSizes' in query:
+        if 'points' in query:
+            for tier in query['points']:
+                point = params['points'][tier]
+                probe = {k:shared.literal(point[k]) for k in ('id','cid','sid','kind')}
+                for stage,suffix in {'base':'', **query['suffixes']}.items():
+                    yield layout, tier+'-'+stage, query['sql']+suffix, dict(values, **probe)
+        elif 'listSizes' in query:
             for size in query['listSizes']:
                 yield layout, f'in-{size}', query['sql'], dict(
                     values, list_size=size, domain_list=values[f'domains_{size}'])

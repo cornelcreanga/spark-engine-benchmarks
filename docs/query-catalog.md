@@ -1,6 +1,6 @@
 # Lake analytics query catalog
 
-**61 query IDs · 116 standard cases · 52 additional diagnostic cases**
+**61 query IDs · 124 standard cases · 52 additional diagnostic cases**
 
 Use this guide to choose a workload, understand its result and decide what
 evidence would support an optimization claim. Each entry explains the
@@ -58,7 +58,10 @@ filter alone cannot establish that the reader skipped data. The local
 comparison tables use the same pinned fixture. They show observed costs
 for each query, including any differences in filters, group keys and outputs.
 
-**Where the examples come from.** The examples describe the 14 December 2026
+**Where the examples come from.** Q04, Q11, Q14, Q17, Q22, Q31, Q60 and Q61
+use the [revised 10,000-event fixture](analytics-observations.md) with vectorized
+Iceberg reads enabled. The direct Parquet controls and other examples describe
+the original 14 December 2026
 [local validation](reader-diagnostics.md#local-validation-on-14-december-2026)
 with 10,000 synthetic events, Spark 4.1.4, Iceberg 1.12.0 and Iceberg
 vectorization disabled. Unless a layout is named, the event source is MAP.
@@ -78,7 +81,7 @@ values and plans when data volume, layout or engine changes.
 
 ### Running and comparing cases
 
-- **Suites.** Every ID belongs to `full`. Each entry lists the other [named suites](local-analytics.md#choose-a-suite) that select it. `core` contains 25 IDs and 45 standard cases. Adding `page-index` gives 30 IDs and 50 cases. Only the corresponding diagnostic suite activates its extra variants.
+- **Suites.** Every ID belongs to `full`. Each entry lists the other [named suites](local-analytics.md#choose-a-suite) that select it. `core` contains 25 IDs and 53 standard cases. Adding `page-index` gives 30 IDs and 58 cases. Only the corresponding diagnostic suite activates its extra variants.
 - **SQL.** Expand a query to see its Spark template from [Q01–Q15](../sql/select/queries.json) or [Q16–Q61](../sql/select/analytics-v1.json). Braces mark substitutions. The launcher supplies pinned table references, fields, expressions and quoted literals. Use the rendered `Qxx-layout-case.sql` files for a particular run.
 - **Input.** The [ten tables](../sql/schema/analytics-v1.sql) cover one hour of synthetic OCSF events. Event tables use customer buckets and sort by `eventtype, cid, sid, eventtime`. The local fixture has two buckets. The larger profiles use 50. The default customer owns the busiest machine. The common time window covers the first ten minutes, excluding the end.
 - **Correctness.** Start with `status.json` and `query-validation.json`. Compare fingerprints only when the projected values are identical. Ordered queries have an additional order check. Q29 uses explicit error tolerances. Q54 checks each returned row because different subsets can be valid. An aggregate can emit one output row even when zero input rows matched.
@@ -223,7 +226,7 @@ Match the first launch to the first network contact for each customer, machine a
 
 **Efficient plan** — Filter each branch at the scan, aggregate by the three identity keys, then join the smaller results. A hash join can use all three equalities and check `contacted >= launched` on candidate pairs.
 
-**Why this query** — [Q14](#q14-launch-dns-and-network-correlation) reuses this test and also requires DNS and a five-minute window. Q04 alone accepts a contact after six minutes or a contact without DNS. Use it as the single-join baseline.
+**Why this query** — [Q14](#q14-launch-dns-and-network-correlation) also requires DNS, a five-minute launch window and a contact within one second of DNS. Q04 alone accepts a contact after six minutes or a contact without DNS. Use it as the single-join baseline.
 
 **What are we looking for?**
 
@@ -231,7 +234,7 @@ Match the first launch to the first network contact for each customer, machine a
 - **Are customer, machine and process all present in the join key?** Omitting one can silently connect unrelated events.
 - **What happens when the first contact precedes the first launch?** That identity is excluded even if a later contact qualifies. Returned counts cover the entire network group.
 
-**Local example** — The single broadcast hash join returned 480 identities. All 480 also met the stricter [Q14](#q14-launch-dns-and-network-correlation) conditions on this fixture. A missing DNS lookup would separate the two results. See [Q14](#q14-launch-dns-and-network-correlation) for the measured cost of the third branch.
+**Local example** — The single broadcast hash join returned 480 identities. Of those, 80 lacked DNS and 249 more missed the one-second deadline in [Q14](#q14-launch-dns-and-network-correlation).
 
 <details>
 <summary>SQL template</summary>
@@ -508,9 +511,9 @@ Return launch details for the selected PowerShell executable names whose command
 
 - **Can the engine reject unrelated event types and executables before evaluating the long regex?** Inspect pushed filters and residual expressions.
 - **How many rows were eligible to reach the regex?** Use `powershell-hunt-selection.json` to distinguish a rare expression from a dataset with no candidates.
-- **Does the matcher handle known positives and near misses?** Inspect the separate fixtures even if the table query returns no rows.
+- **Does the matcher handle known positives and near misses?** The generated 120-character argument must match. The 119-character near miss must be excluded. Check the separate regex fixtures as well.
 
-**Local example** — There were 38 eligible launches and zero matches. This exercises the negative path. The positive fixture checks that the pattern can match.
+**Local example** — One of 40 eligible launches matched. Expect one match per 65,536 sessions starting at session zero. The 0.1% ceiling allows a single hit on the tiny fixture.
 
 <details>
 <summary>SQL template</summary>
@@ -613,7 +616,7 @@ GROUP BY e.eventtype, a.key;
 
 `full` only · 1 standard case
 
-For each process identity, return the earliest launch, DNS lookup and network contact with DNS and network counts. Both earliest observations must fall in the five minutes starting at launch.
+For each process identity, return the earliest launch, DNS lookup and network contact with DNS and network counts. Both observations must fall in the five minutes starting at launch. The first contact must be at or after the first lookup and at most one second later.
 
 **Purpose** — Stress three scans, pre-aggregation and a three-way self-join while bounding output multiplicity.
 
@@ -621,22 +624,22 @@ For each process identity, return the earliest launch, DNS lookup and network co
 
 **Efficient plan** — Pre-aggregate each branch by customer, machine and process ID. Join the reduced branches, checking each five-minute condition as soon as its timestamps are available. Look for two keyed joins and inspect the build sizes.
 
-**Why this query** — Every Q14 identity qualifies for [Q04](#q04-process-launches-with-network-activity). Q14 additionally requires both first DNS and first network contact in the launch window, in either order. The counts still cover the whole identity group. Use [Q04](#q04-process-launches-with-network-activity) to isolate the single-join case.
+**Why this query** — Every Q14 identity qualifies for [Q04](#q04-process-launches-with-network-activity). Q14 excludes connections without a lookup and requires rapid contact after DNS. The counts still cover the whole identity group. Use [Q04](#q04-process-launches-with-network-activity) to isolate the single-join case.
 
 **What are we looking for?**
 
 - **Do the three branches shrink before the joins?** Each should have at most one row per customer, machine and process ID. Raw joins could multiply DNS and network events.
 - **Does the extra DNS branch change the join order, build sides or bytes read?** Compare the plan with [Q04](#q04-process-launches-with-network-activity) before interpreting time differences.
-- **Are both earliest observations inside the five-minute interval?** Either can happen first. The reported counts include all events in each group.
+- **Which condition removes identities?** Check `distribution.correlation` for missing DNS, ordering and the inclusive one-second cutoff. The reported event counts still include all events in each group.
 
-**Local example** — A check of the pinned input found the same 480 identities and network counts in [Q04](#q04-process-launches-with-network-activity) and Q14. The extra DNS scan and join still increased stream bytes. The time conditions and output columns also differ.
+**Local example** — Of 480 Q04 identities, 400 had DNS and an ordered contact inside the launch window. Only 151 contacted within one second. A further 80 identities had DNS without any network contact.
 
 | Local Spark measure | [Q04](#q04-process-launches-with-network-activity) | Q14 |
 |---|---:|---:|
 | Event scans | 2 | 3 |
 | Broadcast hash joins | 1 | 2 |
-| Stream bytes | 297,311 | 444,809 |
-| Output identities | 480 | 480 |
+| Stream bytes | 294,238 | 442,974 |
+| Output identities | 480 | 151 |
 
 <details>
 <summary>SQL template</summary>
@@ -674,7 +677,9 @@ JOIN network n
 WHERE d.resolved >= l.launched
   AND d.resolved < l.launched + INTERVAL 5 MINUTES
   AND n.contacted >= l.launched
-  AND n.contacted < l.launched + INTERVAL 5 MINUTES;
+  AND n.contacted < l.launched + INTERVAL 5 MINUTES
+  AND n.contacted >= d.resolved
+  AND n.contacted <= d.resolved + INTERVAL 1 SECOND;
 ```
 
 </details>
@@ -756,9 +761,9 @@ FROM {table};
 
 ### Q17 Point lookup with progressively stronger filters
 
-`core` · `selective-decoding` · `storage` · 4 standard cases + 8 diagnostics
+`core` · `selective-decoding` · `storage` · 12 standard cases + 8 diagnostics
 
-Fetch one existing event and its payload digest. Start with the ID, then add the customer, event type and machine cumulatively.
+Fetch one existing event and its payload digest for each of three customers near the lower quartile, median and upper quartile by volume. Select interior UUIDs [deterministically](local-analytics.md#checking-selectivity-after-generation). Start with the ID, then add the customer, event type and machine cumulatively.
 
 **Purpose** — Separate the effect of knowing the partition key from extra predicates on sorted columns.
 
@@ -770,11 +775,11 @@ Fetch one existing event and its payload digest. Start with the ID, then add the
 
 **What are we looking for?**
 
-- **Which extra predicate first reduces the number of files or pages?** Compare `base`, `tenant`, `kind` and `machine` in order. Only the customer can prune buckets directly.
+- **Which extra predicate first reduces the number of files or pages?** Within each of `low`, `mid` and `high`, compare `base`, `tenant`, `kind` and `machine` in order. Compare candidate files and row groups in `point-selection.json` with actual read counters. Only the customer can prune buckets directly.
 - **How much does one hit cost?** Require the same single record in all four cases, then compare the one page containing the match with the pages touched.
 - **Do absence checks save more than successful lookups?** Compare hit and miss probes separately on identical direct Parquet copies. A filter may add overhead on hits.
 
-**Local example** — All four Iceberg variants opened one file and touched 27 MAP value pages for a hit on one page. The additional keys gave no further page reduction on this lookup. The separate Parquet probes below show the largest savings on misses.
+**Local example** — Each ID alone opened all four MAP files. Adding the customer reduced that to one file each for the lower and middle tiers and three files for the upper tier. Adding the class reduced the last to one file. Machine gave no further reduction. All twelve results contained exactly one event. The separate original Parquet probes below show the largest savings on misses.
 
 | Direct Parquet lookup | Plain bytes | With filter or dictionary | Bytes with feature |
 |---|---:|---|---:|
@@ -999,7 +1004,7 @@ GROUP BY cid, sid;
 
 `full` only · 1 standard case
 
-Filter file events by a calibrated path suffix, group by lowercase filename, retain groups with at least two events and return the most frequent 100.
+Filter file events by a calibrated path suffix, group by lowercase filename, retain groups reaching the calibrated hit threshold and return the most frequent 100.
 
 **Purpose** — Exercise suffix matching, string normalization, a post-aggregation filter and ordered limiting together.
 
@@ -1007,15 +1012,15 @@ Filter file events by a calibrated path suffix, group by lowercase filename, ret
 
 **Efficient plan** — Restrict to file events, test the path suffix and group by normalized filename. Apply `HAVING` after counts are complete, then feed only qualifying groups into a bounded Top N.
 
-**Why this query** — [Q02](#q02-most-frequently-launched-executables) ranks launch counts without a minimum frequency. Q22 tests the order of suffix matching, normalization and frequency filtering. Returning fewer than 100 names can be correct.
+**Why this query** — [Q02](#q02-most-frequently-launched-executables) ranks launch counts without a minimum frequency. Q22 tests the order of suffix matching, normalization and frequency filtering. Scaled inputs require at least 1,000 survivors and some rejected names. The small fixture can return fewer than 100.
 
 **What are we looking for?**
 
 - **Can the scan eliminate work for the suffix pattern?** Check pushed and residual conditions. A leading wildcard can leave many paths to inspect.
-- **Is the right field normalized?** Apply the suffix to the path, group by lowercase filename and keep groups of at least two before ranking.
+- **Is the right field normalized?** Apply the suffix to the path, group by lowercase filename and apply the selected frequency threshold before ranking.
 - **How much work precedes the limit?** Inspect the aggregate and Top N operators. Verify descending counts and alphabetical ties even when fewer than 100 names qualify.
 
-**Local example** — Only four names survived for the sampled `%.new` suffix. The leading name occurred 258 times. A small final list still required scanning paths and grouping names.
+**Local example** — On the small fixture, `%.log` and a threshold of two retained 86 of 244 names. Applying the same [calibration rule](local-analytics.md#checking-selectivity-after-generation) to the original S input picked `%.tmp` and ten hits. It retained 2,714 of 4,470 names. Inspect `filename-selection.json` for each run.
 
 <details>
 <summary>SQL template</summary>
@@ -1026,7 +1031,7 @@ FROM {table}
 WHERE eventtype = 'file_activity'
   AND file__path LIKE {file_pattern}
 GROUP BY lower(file__name)
-HAVING count(*) >= 2
+HAVING count(*) >= {file_min}
 ORDER BY n DESC, filename
 LIMIT 100;
 ```
@@ -1353,7 +1358,7 @@ GROUP BY GROUPING SETS ((cid, eventtype, minute), (cid, eventtype), (cid), ());
 
 `distributed` · 1 standard case
 
-Filter to HTTP events, join machine inventory and event enrichment, then report counts and risk by department and classification.
+Filter to HTTP events on critical machines in the same region as Q24, join event enrichment, then report counts and risk by department and classification.
 
 **Purpose** — Test join ordering when a selective fact filter and two different join keys compete.
 
@@ -1365,11 +1370,11 @@ Filter to HTTP events, join machine inventory and event enrichment, then report 
 
 **What are we looking for?**
 
-- **Does the HTTP filter reduce the event side before either join?** Inspect where the event-type condition sits in the physical plan.
+- **Do the filters run early?** Look for HTTP on the event scan and critical status and region on the inventory scan. Compare intermediate counts with `distribution.httpJoins`.
 - **Which relationship is resolved first?** Joining inventory uses customer and machine. Joining enrichment uses event ID. Check whether switching keys requires an extra exchange.
 - **Are only enriched HTTP events counted once?** A duplicate inventory or enrichment key would inflate both counts and risk sums. Compare build strategies with [Q23](#q23-events-by-inventory-department) and [Q25](#q25-event-enrichment-by-id) as inputs grow.
 
-**Local example** — The local plan joined inventory first, then enrichment. Spark broadcast both right sides and produced 173 department/classification groups. At larger sizes either build side may become too large to broadcast.
+**Local example** — Of 1,200 HTTP events, 180 qualified on inventory alone and 965 on enrichment alone. Both together left 152 events in 35 groups. Spark used two broadcast hash joins.
 
 <details>
 <summary>SQL template</summary>
@@ -1383,6 +1388,8 @@ JOIN {inventory} m
 JOIN {enrichment} x
   ON x.eventid = e.eventid
 WHERE e.eventtype = 'http_activity'
+  AND m.is_critical
+  AND m.region = {region}
 GROUP BY m.department, x.classification;
 ```
 
@@ -2610,13 +2617,13 @@ Compare event counts per customer and machine before and after the midpoint of t
 - **Can the engine exploit the customer layout?** Check whether the join requires two new exchanges and whether sorting or spill dominates. A matching bucket count alone cannot guarantee locality.
 - **Do missing counts and keys survive?** Verify the coalesced key, both counts and the midpoint boundary. An event exactly at minute 30 belongs to the second half.
 
-**Local example** — Spark used a full outer sort-merge join with two sorts and two shuffle exchanges. It returned 84 machines. The two sides together accounted for all 10,000 events.
+**Local example** — Spark used a full outer sort-merge join with two sorts and two shuffle exchanges. It returned 84 machines. The two sides together accounted for all 10,000 events. The generator keeps machines starting with `0` in the first half and `1` in the second. Other machines can appear in either or both.
 
 | Population | Machines |
 |---|---:|
-| Both halves | 53 |
-| First half only | 17 |
-| Second half only | 14 |
+| Both halves | 45 |
+| First half only | 22 |
+| Second half only | 17 |
 
 <details>
 <summary>SQL template</summary>
@@ -2662,10 +2669,10 @@ Project the customer and machine key once per event in each half of the hour. Fi
 
 | Operation | Output rows | Shuffle bytes written |
 |---|---:|---:|
-| INTERSECT | 53 | 0 |
-| INTERSECT ALL | 3,599 | 7,611 |
-| EXCEPT | 17 | 0 |
-| EXCEPT ALL | 1,247 | 7,687 |
+| INTERSECT | 45 | 0 |
+| INTERSECT ALL | 3,206 | 7,225 |
+| EXCEPT | 22 | 0 |
+| EXCEPT ALL | 1,941 | 7,303 |
 
 <details>
 <summary>SQL templates</summary>
@@ -2699,7 +2706,10 @@ SELECT cid, sid FROM {table} WHERE eventtime >= TIMESTAMP {start} + INTERVAL 30 
 | Placeholder | How the local runner fills it |
 |---|---|
 | `{table}`, `{inventory}`, `{history}`, `{enrichment}`, `{versions}`, `{aligned}`, `{domains}` | A table name and its pinned snapshot. Q32 uses the aligned event table as its left input. |
-| `{customer}`, `{start}`, `{end}` | The customer of the busiest machine and the first ten minutes of the hour. Q17 instead uses the keys of a single sampled event. |
+| `{customer}`, `{start}`, `{end}` | The customer of the busiest machine and the first ten minutes of the hour. |
+| `{id}`, `{cid}`, `{kind}`, `{sid}` | One Q17 target per volume tier. Keep all four values fixed within that tier. |
+| `{file_pattern}`, `{file_min}` | The Q22 suffix and minimum frequency from `filename-selection.json`. |
+| `{region}` | The region with the most events on critical machines, shared by Q24, Q31 and Q33. |
 | `{wide_fields}`, `{projection}`, `{attribute_payload}` | All fields, a chosen prefix of the field list, or the expression that consumes and hashes the payload. |
 | `{late_predicate}`, `{zero_match_predicate}` | An observed activity/severity pair or an absent ID verified on the pinned data. |
 | `{domain}`, `{agent}`, `{url}`, `{categories}`, `{headers}` | A layout-specific column, path or JSON extraction for the same HTTP value. |
@@ -2714,7 +2724,7 @@ placeholders. All four representations of Q35–Q44 share a template.
 
 ## Controlled comparisons
 
-These 52 cases supplement the 116 standard cases. They are generated from
+These 52 cases supplement the 124 standard cases. They are generated from
 [reader variants](../scripts/benchmarks/analytics_diagnostics.py) and
 [storage controls](../scripts/benchmarks/analytics_storage.py). All cases
 use a checked reference. Each repetition executes the selected cases again.
@@ -2760,7 +2770,7 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/catalog \
   --phase queries --suite full --suite selective-decoding --suite nested --suite storage
 ```
 
-The second command runs all 168 Spark cases once. Add `--trace-reads` for a
+The second command runs all 176 Spark cases once. Add `--trace-reads` for a
 separate diagnostic run. A single ID such as `--query-ids Q35` selects its
 standard cases only. Each invocation writes a fresh `run-*/` directory.
 See [local setup](local-analytics.md#run-locally) and the

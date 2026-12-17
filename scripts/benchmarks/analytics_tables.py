@@ -19,6 +19,22 @@ NAMES = dict(nested='events_nested', variant='events_variant', mixed='events_mix
 VERSION = 'analytics-v1'
 
 
+def check_populations(report):
+    """Reject degenerate inputs before timing the joins and set operations."""
+    activity = report['halfHour']
+    if not (min(activity['firstOnly'], activity['secondOnly'], activity['both']) > 0
+            and activity['intersectAll'] > activity['both']
+            and activity['exceptAll'] > activity['firstOnly']):
+        raise RuntimeError('Q60/Q61 require unmatched machines on each side, matches and duplicates')
+    chain = report['correlation']
+    if not (chain['network'] > chain['withDns'] >= chain['ordered'] > chain['rapid'] > 0
+            and chain['dnsOnly'] > 0):
+        raise RuntimeError('Q14 requires missing lookups, unused lookups, rapid and delayed contacts')
+    http = report['httpJoins']
+    if not 0 < http['both'] < http['inventory'] < http['enrichment'] < http['total']:
+        raise RuntimeError('Q31 requires selective inventory and enrichment joins')
+
+
 def mixed_variant(path, dtype='string'):
     # OCSF paths are literal dotted keys in the VARIANT object.
     return f"""try_variant_get(extra,"$['{path}']",'{dtype}')"""
@@ -172,7 +188,7 @@ class Tables:
             self.sql(f'ALTER TABLE {name} WRITE ORDERED BY {order}')
             write = f'INSERT INTO {name} {query}'
             (self.root/f'prepare-{key}.sql').write_text(ddl+';\n'+f'ALTER TABLE {name} WRITE ORDERED BY {order};\n'+write+';\n')
-            self.measured('prepare-'+key, lambda: self.sql(write).collect())
+            self.write_layout(key, write)
             snapshot = self.current(name)
             table = f'{name} VERSION AS OF {snapshot}'
             stats = self.stats(name)
@@ -311,6 +327,39 @@ class Tables:
             count(distinct eventid) ids,min(eventtime) earliest,max(eventtime) latest FROM {events}""")
         report['classes'] = {r[0]:r[1] for r in self.sql(
             f'SELECT eventtype,count(*) FROM {events} GROUP BY eventtype').collect()}
+        hour = self.c.get('dataset.hour').replace('T',' ').replace('Z','')
+        report['halfHour'] = one(f"""WITH machines AS (
+            SELECT cid,sid,count_if(eventtime < timestamp '{hour}' + INTERVAL 30 MINUTES) a,
+                   count_if(eventtime >= timestamp '{hour}' + INTERVAL 30 MINUTES) b
+            FROM {events} GROUP BY cid,sid)
+            SELECT count_if(b=0) firstOnly,count_if(a=0) secondOnly,count_if(a>0 AND b>0) both,
+                   sum(least(a,b)) intersectAll,sum(greatest(a-b,0)) exceptAll FROM machines""")
+        # A single conditional aggregate independently checks the three-way join.
+        report['correlation'] = one(f"""WITH identities AS (
+            SELECT cid,sid,if(eventtype='process_activity',process__pid,actor__process__pid) pid,
+                   min(if(eventtype='process_activity',eventtime,null)) launched,
+                   min(if(eventtype='dns_activity',eventtime,null)) resolved,
+                   min(if(eventtype='network_activity',eventtime,null)) contacted
+            FROM {events} WHERE (eventtype='process_activity' AND activity_id=1)
+              OR eventtype IN ('dns_activity','network_activity') GROUP BY 1,2,3),
+            stages AS (SELECT *,contacted>=launched network,
+                   resolved>=launched AND contacted>=resolved
+                   AND contacted<launched + INTERVAL 5 MINUTES in_window FROM identities)
+            SELECT count_if(network) network,count_if(network AND resolved IS NOT NULL) withDns,
+                   count_if(resolved IS NOT NULL AND contacted IS NULL) dnsOnly,
+                   count_if(in_window) ordered,
+                   count_if(in_window AND contacted<=resolved + INTERVAL 1 SECOND) rapid FROM stages""")
+        region = one(f"""SELECT m.region,count(*) n FROM {t['inventory']} m JOIN {events} e
+            ON e.cid=m.cid AND e.sid=m.sid WHERE m.is_critical GROUP BY m.region ORDER BY n DESC,m.region LIMIT 1""")
+        if not region:
+            raise RuntimeError('No matching critical machine for Q24')
+        report['httpJoins'] = one(f"""SELECT count(*) total,count(m.sid) inventory,
+            count(x.eventid) enrichment,count_if(m.sid IS NOT NULL AND x.eventid IS NOT NULL) both
+            FROM {events} e LEFT JOIN {t['inventory']} m ON e.sid=m.sid AND e.cid=m.cid
+            AND m.is_critical AND m.region={self.shared.literal(region['region'])}
+            LEFT JOIN {t['enrichment']} x ON x.eventid=e.eventid WHERE e.eventtype='http_activity'""")
+        report['httpJoins']['region'] = region['region']
+        check_populations(report)
         report['customersByVolume'] = [r[0] for r in self.sql(
             f'SELECT count(*) n FROM {events} GROUP BY cid ORDER BY n').collect()]
         report['partitions'] = [r.asDict(recursive=True) for r in self.sql(f"""SELECT partition,count(*) files,

@@ -13,15 +13,20 @@
   {
     "id": "Q17",
     "name": "point-lookup",
-    "description": "Read one known event, adding customer, class and machine predicates in stages.",
+    "description": "Look up one event per customer volume tier, adding customer, class and machine in stages.",
     "feature": "point-lookup",
-    "featureDescription": "Read one known event, adding customer, class and machine predicates in stages.",
+    "featureDescription": "Repeat the four point lookups on three interior UUIDs from different customers.",
     "sql": "SELECT eventid,{attribute_payload} payload FROM {table} WHERE eventid={id}",
     "suffixes": {
       "tenant": " AND cid={cid}",
       "kind": " AND cid={cid} AND eventtype={kind}",
       "machine": " AND cid={cid} AND eventtype={kind} AND sid={sid}"
-    }
+    },
+    "points": [
+      "low",
+      "mid",
+      "high"
+    ]
   },
   {
     "id": "Q18",
@@ -69,8 +74,8 @@
     "name": "file-search",
     "description": "Rank recurring filenames with a selected extension.",
     "feature": "file-search",
-    "featureDescription": "Rank recurring filenames with a selected extension.",
-    "sql": "SELECT lower(file__name) filename,count(*) n FROM {table} WHERE eventtype='file_activity' AND file__path LIKE {file_pattern} GROUP BY lower(file__name) HAVING count(*)>=2 ORDER BY n DESC,filename LIMIT 100"
+    "featureDescription": "Rank normalized names after a calibrated suffix and minimum frequency filter.",
+    "sql": "SELECT lower(file__name) filename,count(*) n FROM {table} WHERE eventtype='file_activity' AND file__path LIKE {file_pattern} GROUP BY lower(file__name) HAVING count(*)>={file_min} ORDER BY n DESC,filename LIMIT 100"
   },
   {
     "id": "Q23",
@@ -139,10 +144,10 @@
   {
     "id": "Q31",
     "name": "join-order",
-    "description": "Aggregate HTTP enrichment risk across two dimensions.",
+    "description": "Aggregate HTTP risk for critical machines in the selected region.",
     "feature": "join-order",
-    "featureDescription": "Aggregate HTTP enrichment risk across two dimensions.",
-    "sql": "SELECT m.department,x.classification,count(*) n,sum(x.risk_score) risk FROM {table} e JOIN {inventory} m ON e.sid=m.sid AND e.cid=m.cid JOIN {enrichment} x ON x.eventid=e.eventid WHERE e.eventtype='http_activity' GROUP BY m.department,x.classification"
+    "featureDescription": "Compare join order when inventory removes more events than enrichment.",
+    "sql": "SELECT m.department,x.classification,count(*) n,sum(x.risk_score) risk FROM {table} e JOIN {inventory} m ON e.sid=m.sid AND e.cid=m.cid JOIN {enrichment} x ON x.eventid=e.eventid WHERE e.eventtype='http_activity' AND m.is_critical AND m.region={region} GROUP BY m.department,x.classification"
   },
   {
     "id": "Q32",

@@ -406,7 +406,8 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
         Platform p = a.platforms.pick(unit(system ^ 0x706c6174L));
         long start = machine.eventTime().toEpochMilli(), end = hourStart + 3_600_000 - 1;
 
-        Proc proc = process(a, p, s, p.names.pick(s ^ 0x6e616d65L));
+        Proc generated = process(a, p, s, p.names.pick(s ^ 0x6e616d65L));
+        Proc proc = analytics == null ? generated : analyticsLaunch(generated, p, index);
         // Parents, two tiers per machine: a share 1 - 1/meanKids of launches comes from about
         // sqrt(N) busy parents (services, shells; power law), the rest from a pool of 2N where most
         // parents have one child. N is this machine's expected session count. Simulated, this gives
@@ -428,7 +429,7 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
         osFields(launch, p);
         launch.put("actor.user.name", machine.username());
         if (analytics != null) {
-            long first = hourStart + (start - hourStart) * 59 / 60;
+            long first = AnalyticsEvents.launchTime(hourStart, machine);
             launch.put("actor.user.uid", AnalyticsEvents.user(machine));
             launch.put("process.uid", machine.eventId().toString());
             launch.put("actor.process.uid", new UUID(parentSeed, OcsfCatalog.mix(parentSeed)).toString());
@@ -488,6 +489,16 @@ public final class CalibratedEvents implements MapPartitionsFunction<Long, Row> 
                 machine.hostname(), machine.username());
         if (analytics != null) overrides.put("metadata.tenant_uid", machine.customerId());
         return rows.build(rowSeed, identity, cls, activity, overrides);
+    }
+
+    private static Proc analyticsLaunch(Proc original, Platform p, long index) {
+        // Inert Q11 log fixtures. One match per 65,536 launches and one near miss per 4,096.
+        // Indexing from zero also exercises both boundaries on the small correctness fixture.
+        boolean hit = index % 65_536 == 0;
+        if (!hit && index % 4_096 != 1) return original;
+        String name = p.id == 0 ? "powershell.exe" : "pwsh";
+        String path = (p.id == 0 ? "C:\\Windows\\System32\\" : "/usr/bin/") + name;
+        return new Proc(original.pid(), name, path, path + " -enc " + "A".repeat(hit ? 120 : 119));
     }
 
     private Proc process(Archetype a, Platform p, long s, String name) {

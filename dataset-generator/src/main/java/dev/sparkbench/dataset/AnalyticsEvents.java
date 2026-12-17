@@ -79,6 +79,17 @@ final class AnalyticsEvents implements Serializable {
         return machine.customerId() + "/" + machine.username();
     }
 
+    static long launchTime(long hourStart, EventMetadata machine) {
+        // Departures and arrivals are properties of a machine, stable across all its sessions.
+        // Reserve the final minute of each reporting interval for linked events and exits.
+        long elapsed = machine.eventTime().toEpochMilli() - hourStart;
+        return hourStart + switch (machine.systemId().charAt(0)) {
+            case '0' -> elapsed * 29 / 60;
+            case '1' -> 1_800_000 + elapsed * 29 / 60;
+            default -> elapsed * 59 / 60;
+        };
+    }
+
     void emit(long index, long seed, EventMetadata machine, String launchId, Sink sink) {
         // Odd multiplier permutes the 64 slots. No dependency on Spark task or batch boundaries.
         int slot = (int) (index * 37 + OcsfCatalog.mix(index >>> 6)) & 63;
@@ -88,8 +99,12 @@ final class AnalyticsEvents implements Serializable {
         String ip = "10.1." + (host / 254) + "." + (1 + host % 254);
         long offset = 0;
         for (Stream stream : STREAMS) {
-            if (slot >= stream.slots) continue;
-            for (int i = slot; i < stream.rows; i += stream.slots) {
+            // Slots 40–47 connect without a lookup (cached address), 48–55 only resolve.
+            int streamSlot = slot;
+            if (stream.name.equals("dns_activity") && slot >= 40 && slot < 56)
+                streamSlot = slot < 48 ? slot + 8 : slot - 8;
+            if (streamSlot >= stream.slots) continue;
+            for (int i = streamSlot; i < stream.rows; i += stream.slots) {
                 var values = new HashMap<String, Object>();
                 values.put("actor.user.uid", user(machine));
                 values.put("actor.user.name", machine.username());

@@ -11,6 +11,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from analytics_pages import PAGE_IDS
+from analytics_tables import LAYOUTS
 from analytics_suites import SUITES, selection
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,11 +19,44 @@ IMAGE = 'apache/spark@sha256:847f91f8bb2f28d632064dfe632d423020f8fd60b27c7704c0e
 ICEBERG = 'iceberg-spark-runtime-4.1_2.13-1.12.0.jar'
 SHA512 = ('ac1e2cb00970309f0c6bf241fabf334aef373c1f3e3b443181d429d5f2c0903a'
           'ce47df9cfc1d55c95807a096cf405ae0a8868831b9e9eb5696dfdb6380587f38')
+COMET = 'comet-spark-spark4.1_2.13-1.2.0.jar'
+COMET_SHA512 = ('53b6fefff731bdb5d5e95e7428197d3ff611153bfa9850432643a5872082f1e4'
+                '04ba8f330b24c8c02c7f625fb1ccb548d7c7144060d8080321522f2d8f5204ee')
 CONFIGS = ['base.properties', 'resources/default/common.properties', 'calibration/public-profile.json',
            'calibration/public-process-profile.json', 'workloads/ocsf-default.properties',
            'workloads/ocsf-10g-select.properties', 'workloads/ocsf-200g-select.properties',
            'workloads/ocsf-analytics-v1.properties', 'workloads/ocsf-analytics-smoke.properties',
            'workloads/ocsf-analytics-s.properties']
+
+
+def stage_comet(runtime):
+    cache = ROOT/'build/analytics-runtime'/COMET
+    for path in (cache, ROOT/'build/minikube-prototype'/COMET):
+        if path.is_file():
+            data = path.read_bytes()
+            break
+    else:
+        url = 'https://repo.maven.apache.org/maven2/org/apache/datafusion/comet-spark-spark4.1_2.13/1.2.0/'
+        with urllib.request.urlopen(url + COMET, timeout=120) as response:
+            data = response.read()
+    if hashlib.sha512(data).hexdigest() != COMET_SHA512:
+        raise RuntimeError('Comet artifact checksum mismatch')
+    if not cache.exists():
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(data)
+    shutil.copyfile(cache, runtime/'comet.jar')
+
+
+def comet_options(scaled):
+    return {'spark.plugins':'org.apache.spark.CometPlugin',
+            'spark.driver.extraClassPath':'/opt/spark/bench/comet.jar',
+            'spark.shuffle.manager':'org.apache.spark.sql.comet.execution.shuffle.CometShuffleManager',
+            'spark.comet.enabled':'true', 'spark.comet.scan.icebergNative.enabled':'true',
+            'spark.comet.explain.fallback.enabled':'true',
+            'spark.comet.scan.icebergNative.dataFileConcurrencyLimit':'2',
+            'spark.comet.shuffle.compression.codec':'zstd',
+            'spark.comet.exec.spill.compression.codec':'zstd',
+            'spark.memory.offHeap.enabled':'true', 'spark.memory.offHeap.size':'6g' if scaled else '3g'}
 
 
 def stage(runtime, size):
@@ -71,7 +105,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--size', choices=['smoke','s'], default='smoke')
+    parser.add_argument('--engine', choices=['oss','comet'], default='oss',
+                        help='Use Comet for measured SELECTs on prepared inputs')
     parser.add_argument('--phase', choices=['all','generate','prepare','queries'], default='all')
+    parser.add_argument('--only-layout', choices=LAYOUTS[1:],
+                        help='Retry the selected queries that use this temporary layout')
     parser.add_argument('--rotate-layouts', action='store_true',
                         help='Keep MAP and the six join tables. Validate and query temporary layouts one at a time.')
     parser.add_argument('--warmups', type=int, choices=[0,1], default=0)
@@ -94,6 +132,16 @@ def main():
         parser.error('Query selections require --phase queries or --phase all')
     scaled = args.size == 's'
     rotate = scaled or args.rotate_layouts
+    if args.engine == 'comet' and (args.phase != 'queries' or args.trace_reads or args.trino_page_index):
+        parser.error('Comet requires --phase queries without local stream tracing or Trino')
+    if args.only_layout:
+        if not rotate or args.phase != 'queries':
+            parser.error('--only-layout requires rotating layouts and --phase queries')
+        from analytics_queries import restrict_layout, suite
+        try:
+            chosen = restrict_layout(suite(ROOT/'sql/select'), chosen, args.only_layout)
+        except ValueError as exc:
+            parser.error(str(exc))
     if rotate and (args.trace_reads or args.trino_page_index or chosen['diagnostics']):
         parser.error('Local tracing, Trino and optional diagnostics require the smoke profile')
     if args.trino_page_index and (args.phase in ('prepare', 'generate') or not set(PAGE_IDS).issubset(chosen['ids'])):
@@ -138,6 +186,10 @@ def main():
         opts.update({'spark.driver.extraClassPath':'/opt/spark/bench/jobs.jar',
                      'spark.hadoop.fs.file.impl':'dev.sparkbench.benchmarks.LocalReadTrace',
                      'spark.hadoop.fs.file.impl.disable.cache':'true'})
+    if args.engine == 'comet':
+        stage_comet(runtime)
+        heap = '8g' if scaled else '5g'
+        opts.update(comet_options(scaled))
     command = ['docker','run','--rm','--network=none','--hostname=localhost','--user',f'{os.getuid()}:{os.getgid()}',
                '--cpus',str(cores),'--memory',memory,'-e','SPARK_LOCAL_IP=127.0.0.1','-e','HOME=/tmp','-e','TZ=UTC',
                '-v',f'{root}:/data','-v',f'{runtime}:/opt/spark/bench:ro',
@@ -147,9 +199,11 @@ def main():
     for key, value in opts.items():
         command.extend(['--conf', key+'='+value])
     command.extend(['/opt/spark/bench/run-analytics.py','--output','/data/'+run,'--phase',args.phase,'--size',args.size,
-                    '--repetitions',str(args.repetitions)])
+                    '--engine',args.engine,'--repetitions',str(args.repetitions)])
     if rotate:
         command.append('--rotate-layouts')
+    if args.only_layout:
+        command.extend(['--only-layout', args.only_layout])
     command.extend(['--warmups',str(args.warmups)])
     for name in args.suite or []:
         command.extend(['--suite',name])
@@ -157,7 +211,7 @@ def main():
         command.append('--trace-reads')
     if args.query_ids:
         command.extend(['--query-ids',args.query_ids])
-    (dest/'plan.json').write_text(json.dumps(dict(image=IMAGE, config=opts, selection=chosen, size=args.size, cores=cores, memory=memory, heap=heap,
+    (dest/'plan.json').write_text(json.dumps(dict(engine=args.engine, image=IMAGE, config=opts, selection=chosen, size=args.size, cores=cores, memory=memory, heap=heap,
         artifacts={str(p.relative_to(runtime)):hashlib.sha256(p.read_bytes()).hexdigest()
                    for p in runtime.rglob('*') if p.is_file()}),indent=2))
     print('Local Spark diagnostics:', dest, flush=True)

@@ -40,7 +40,24 @@ def page_parameters(selection, literal):
     return params
 
 
-def inspect_pages(app, paths, payload=False):
+def point_candidates(groups, partitions, point):
+    """Conservative Parquet min/max eligibility, independent of actual reader behavior."""
+    remaining = groups
+    result = {}
+    for stage,column,value in [('base','eventid',point['id']), ('tenant','cid',point['cid']),
+                               ('kind','eventtype',point['kind']), ('machine','sid',point['sid'])]:
+        if stage == 'tenant':
+            remaining = [g for g in remaining if partitions[g['path']] == partitions[point['path']]]
+        remaining = [g for g in remaining if column not in g['bounds']
+                     or g['bounds'][column][0] <= value <= g['bounds'][column][1]]
+        files = {g['path'] for g in remaining}
+        if point['path'] not in files:
+            raise RuntimeError('Q17 target outside candidate files')
+        result[stage] = dict(candidateFiles=len(files), candidateRowGroups=len(remaining))
+    return result
+
+
+def inspect_pages(app, paths, payload=False, *, points=False, pages_required=True):
     parquet = app.jvm.org.apache.parquet.hadoop
     conf = app.spark._jsc.hadoopConfiguration()
     groups = []
@@ -50,9 +67,18 @@ def inspect_pages(app, paths, payload=False):
         try:
             first = 0
             for index, group in enumerate(reader.getRowGroups()):
-                pages, payloads = {}, {}
+                pages, payloads, limits = {}, {}, {}
                 for col in group.getColumns():
                     name = col.getPath().toDotString()
+                    if points and name in ('eventid','cid','eventtype','sid'):
+                        stats = col.getStatistics()
+                        if stats and stats.hasNonNullValue():
+                            limits[name] = (stats.genericGetMin().toStringUsingUTF8(),
+                                            stats.genericGetMax().toStringUsingUTF8())
+                    if not pages_required:
+                        if len(limits) == 4:
+                            break
+                        continue
                     if payload and name in ('attributes.key_value.key', 'attributes.key_value.value'):
                         offsets = reader.readOffsetIndex(col)
                         if offsets is None:
@@ -69,16 +95,18 @@ def inspect_pages(app, paths, payload=False):
                     if bounds is None or offsets is None or bounds.getMinValues().size() != offsets.getPageCount():
                         raise RuntimeError(f'Missing or inconsistent Parquet indexes for {name} in {path}')
                     pages[name] = offsets.getPageCount()
-                if pages.keys() != FILTER_COLUMNS:
+                if pages_required and pages.keys() != FILTER_COLUMNS:
                     raise RuntimeError(f'Missing page filter columns in {path}')
                 item = dict(path=path, rowGroup=index, rows=group.getRowCount(), indexedPages=pages)
+                if points:
+                    item['bounds'] = limits
                 if payload:
                     item.update(first=first, payloadPages=payloads)
                 groups.append(item)
                 first += group.getRowCount()
         finally:
             reader.close()
-    if not any(min(g['indexedPages'].values()) > 1 for g in groups):
+    if pages_required and not any(min(g['indexedPages'].values()) > 1 for g in groups):
         raise RuntimeError('No row group has multiple indexed pages for every filter column')
     return groups
 

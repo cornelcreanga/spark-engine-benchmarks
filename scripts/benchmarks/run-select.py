@@ -110,7 +110,13 @@ def check_powershell_hunt(feature, output, selection):
         return
     matches = int(output['fingerprint'][0])
     eligible = int(selection['eligibleRows'])
-    if matches > eligible or (eligible and matches / eligible > selection['maxMatchFraction']):
+    limit = eligible * selection['maxMatchFraction']
+    if 'expectedMatches' in selection:
+        if matches != selection['expectedMatches']:
+            raise RuntimeError('Unexpected number of generated Q11 matches')
+        # A small analytics fixture still contains its first positive example.
+        limit = max(1, limit)
+    if matches > eligible or matches > limit:
         raise RuntimeError('PowerShell hunt is not rare for this input; inspect the rule and dataset')
     selection['matches'] = matches
     selection['actualMatchFraction'] = matches / eligible if eligible else 0

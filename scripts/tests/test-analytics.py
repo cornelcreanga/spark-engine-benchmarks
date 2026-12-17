@@ -11,14 +11,14 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT/'scripts/benchmarks'
 sys.path.insert(0, str(SCRIPTS))
-from analytics_pages import PAGE_IDS, central_bounds, page_parameters, select_pages
+from analytics_pages import PAGE_IDS, central_bounds, page_parameters, point_candidates, select_pages
 from analytics_diagnostics import coverage, density_filters, page_geometry, physical_evidence, sweep_ranges, trace_summary
 from analytics_suites import SUITES, selection
 from analytics_scaled import reference_case
-from analytics_queries import Queries, cases, domain_lists, join_evidence, suite
+from analytics_queries import Queries, cases, domain_lists, filename_selection, join_evidence, restrict_layout, suite
 from analytics_reference import (Reference, above_mean_traffic, boolean_matches, check_estimates, fingerprint,
                                  machine_activity, network_neighbors, peak, running_traffic, time_peak)
-from analytics_tables import LAYOUTS, Tables, VERSION, NAMES
+from analytics_tables import LAYOUTS, Tables, VERSION, NAMES, check_populations
 from trino_pages import COUNTER, check_pair, scan_metrics, trino
 
 spec = importlib.util.spec_from_file_location('paired', SCRIPTS/'run-select.py')
@@ -30,6 +30,8 @@ ASSETS = ROOT/'sql/select'
 def case_parameters():
     params = {k:k for k in LAYOUTS}
     params['wide_fields'] = ','.join('c'+str(i) for i in range(205)) + ',digest(e,a)'
+    params['points'] = {tier:dict(id=tier, cid='cid', sid='sid', kind='file_activity')
+                        for tier in ('low','mid','high')}
     for size in (10, 1000, 10000):
         params[f'domains_{size}'] = f'list_{size}'
     return params
@@ -53,9 +55,9 @@ class AnalyticsTest(unittest.TestCase):
         self.assertEqual(sum(counts[q] for q in SUITES['windows']),14)
         self.assertEqual(len(SUITES['distributed']),23)
         self.assertEqual(sum(counts[q] for q in SUITES['distributed']),34)
-        self.assertEqual(sum(counts[q] for q in SUITES['core']),45)
+        self.assertEqual(sum(counts[q] for q in SUITES['core']),53)
         combined = selection(['core','page-index'],'')
-        self.assertEqual(sum(counts[q] for q in combined['ids']),50)
+        self.assertEqual(sum(counts[q] for q in combined['ids']),58)
         self.assertEqual(combined['diagnostics'],[])
         all_cases = selection(['full','selective-decoding','storage','nested'],'')
         self.assertEqual(all_cases['ids'],list(counts))
@@ -114,7 +116,10 @@ class AnalyticsTest(unittest.TestCase):
         params = case_parameters()
         rendered = {(q['id'], layout, case): values for q in queries
                     for layout, case, sql, values in cases(q, params, shared)}
-        self.assertEqual(len(rendered), 116)
+        self.assertEqual(len(rendered), 124)
+        for tier in ('low','mid','high'):
+            for stage in ('base','tenant','kind','machine'):
+                self.assertEqual(rendered['Q17','map',tier+'-'+stage]['id'], shared.literal(tier))
         for width in (2, 20, 200):
             self.assertEqual(len(rendered['Q18','map',str(width)]['projection'].split(',')), width)
         self.assertEqual(rendered['Q18','map','all']['projection'], params['wide_fields'])
@@ -127,6 +132,41 @@ class AnalyticsTest(unittest.TestCase):
         self.assertIn('try_variant_get(extra', mixed['url'])
         self.assertIn('from_json', rendered['Q39','map','base']['headers'])
         self.assertIn('array<struct', rendered['Q39','variant','base']['headers'])
+
+    def test_scaled_populations(self):
+        report = dict(halfHour=dict(firstOnly=3,secondOnly=4,both=10,intersectAll=70,exceptAll=15),
+                      correlation=dict(network=48,withDns=40,ordered=40,rapid=15,dnsOnly=8),
+                      httpJoins=dict(total=100,inventory=6,enrichment=80,both=5))
+        check_populations(report)
+        for section,key,value in [('halfHour','firstOnly',0),('halfHour','secondOnly',0),
+                                  ('halfHour','intersectAll',10),('halfHour','exceptAll',3),
+                                  ('correlation','network',40),('correlation','rapid',40),
+                                  ('httpJoins','inventory',100)]:
+            broken = {**report, section:{**report[section], key:value}}
+            with self.assertRaises(RuntimeError):
+                check_populations(broken)
+
+    def test_rare_positive_and_filename_floor(self):
+        feature = 'selective-powershell-regex'
+        selection = dict(expectedMatches=1, eligibleRows=40, maxMatchFraction=0.001)
+        shared.check_powershell_hunt(feature, dict(fingerprint=['1']), selection)
+        for hits in ('0','2'):
+            with self.assertRaises(RuntimeError):
+                shared.check_powershell_hunt(feature, dict(fingerprint=[hits]), selection)
+        file = SimpleNamespace(kept=86,asDict=lambda:dict(kept=86))
+        app = SimpleNamespace(sql=lambda text:SimpleNamespace(first=lambda:file))
+        self.assertEqual(filename_selection(app,'events',True),dict(kept=86))
+        with self.assertRaises(RuntimeError):
+            filename_selection(app,'events',False)
+
+    def test_point_candidates_are_cumulative(self):
+        point = dict(path='a',id='8',cid='c',kind='file',sid='m')
+        groups = [dict(path='a',bounds={}), dict(path='a',bounds={'sid':('a','d')}),
+                  dict(path='a',bounds={'eventtype':('network','network')}),
+                  dict(path='b',bounds={}), dict(path='a',bounds={'eventid':('1','4')})]
+        result = point_candidates(groups, {'a':0,'b':1}, point)
+        self.assertEqual([r['candidateRowGroups'] for r in result.values()], [4,3,2,1])
+        self.assertEqual([r['candidateFiles'] for r in result.values()], [2,1,1,1])
 
     def test_reject_invalid_selection(self):
         runner = Queries()
@@ -202,6 +242,50 @@ class AnalyticsTest(unittest.TestCase):
         _, evidence = physical_evidence(window)
         for name in ('windowNodes','sortNodes','shuffleExchanges'):
             self.assertEqual(evidence[name],1)
+
+    def test_comet_scan_coverage_uses_runtime_metrics(self):
+        empty = SimpleNamespace(iterator=lambda:SimpleNamespace(hasNext=lambda:False))
+        values = {}
+        def lookup(key):
+            return SimpleNamespace(isDefined=lambda:key in values,
+                                   get=lambda:SimpleNamespace(value=lambda:values[key]))
+        scan = SimpleNamespace(id=lambda:1, getClass=lambda:SimpleNamespace(
+            getSimpleName=lambda:'CometIcebergNativeScanExec'),
+            children=lambda:empty, subqueries=lambda:empty, supportsColumnar=lambda:True,
+            metrics=lambda:SimpleNamespace(get=lookup),
+            originalPlan=lambda:SimpleNamespace(scan=lambda:SimpleNamespace(
+                readSchema=lambda:SimpleNamespace(simpleString=lambda:'struct<id:int>'))))
+        for counters,executed in [({},False),({'output_rows':0,'elapsed_compute':4},False),
+                                  ({'output_rows':1},True),({'num_splits':1},True),
+                                  ({'output_rows':0,'bytes_scanned':101},True)]:
+            values.clear()
+            values.update(counters)
+            scans, plan = physical_evidence(scan)
+            self.assertEqual(scans[0]['nativeScanExecuted'],executed)
+            self.assertEqual(scans[0]['readSchema'],'struct<id:int>')
+            self.assertEqual(plan['cometOperators'][0]['metrics'], counters)
+
+    def test_comet_sessions_keep_controls_on_spark(self):
+        spec = importlib.util.spec_from_file_location('analytics', SCRIPTS/'run-analytics.py')
+        analytics = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(analytics)
+        app = analytics.Experiment.__new__(analytics.Experiment)
+        app.args = SimpleNamespace(phase='queries', engine='comet')
+        registered = []
+        app.lib = SimpleNamespace(jobs=SimpleNamespace(
+            OcsfVariant=SimpleNamespace(register=registered.append)))
+        for token in ('initial', 'after-restart'):
+            settings = {'spark.comet.enabled':'true'}
+            app.spark = SimpleNamespace(
+                conf=SimpleNamespace(get=settings.get, set=settings.__setitem__),
+                newSession=lambda:SimpleNamespace(conf=settings.copy(), _jsparkSession=token))
+            app.configure_sessions()
+            self.assertEqual(app.reader.conf.get('spark.comet.enabled'),'true')
+            self.assertEqual(app.spark.conf.get('spark.comet.enabled'),'false')
+        self.assertEqual(registered,['initial','after-restart'])
+        app.args.phase = 'prepare'
+        with self.assertRaisesRegex(RuntimeError,'queries-only'):
+            app.configure_sessions()
 
     def test_time_frame_includes_both_endpoints_and_peers(self):
         start = datetime(2026,1,1)
@@ -360,7 +444,7 @@ class AnalyticsTest(unittest.TestCase):
 
     def test_scale_controls(self):
         for qid,case,expected in [
-                ('Q17','machine',('Q17','base')), ('Q32','base',('Q25','base')),
+                ('Q17','high-machine',('Q17','high-base')), ('Q32','base',('Q25','base')),
                 ('Q33','base',('Q24','base')), ('Q55','in-10000',('Q55','in-10')),
                 ('Q56','filtered',('Q56','filtered')), ('Q56','window',('Q56','base')),
                 ('Q57','negated',('Q57','base')), ('Q58','reverse',('Q58','base')),
@@ -369,6 +453,7 @@ class AnalyticsTest(unittest.TestCase):
 
     def test_rotation_retains_all_standard_cases(self):
         q = Queries()
+        q.choice = {}
         from contextlib import nullcontext
         q.temporary_layout = lambda name,state: nullcontext(name)
         q.workload = lambda queries,params,ref: (
@@ -377,9 +462,24 @@ class AnalyticsTest(unittest.TestCase):
         expected = list(q.workload(suite(ASSETS), case_parameters(), None))
         actual = list(q.rotating_workload(suite(ASSETS),case_parameters(),None,{}))
         self.assertCountEqual(expected, actual)
-        self.assertEqual(len(actual),116)
+        self.assertEqual(len(actual),124)
+        q.choice = {'onlyLayout':'mixed'}
+        retry = list(q.rotating_workload(suite(ASSETS),case_parameters(),None,{}))
+        self.assertEqual(retry, [row for row in actual if row[1]=='mixed'])
+        self.assertEqual(len(retry),10)
         self.assertEqual([LAYOUTS.index(row[1]) for row in actual],
                          sorted(LAYOUTS.index(row[1]) for row in actual))
+
+    def test_layout_retry_selection(self):
+        queries = suite(ASSETS)
+        full = selection(['full'], '')
+        self.assertEqual(len(restrict_layout(queries, full, 'mixed')['ids']), 10)
+        self.assertEqual(len(restrict_layout(queries, full, 'nested')['ids']), 11)
+        self.assertEqual(len(full['ids']), 61)
+        for choice,layout in [(full,'map'), (selection([], 'Q01'),'mixed'),
+                              (selection(['nested'],''),'nested')]:
+            with self.assertRaises(ValueError):
+                restrict_layout(queries, choice, layout)
 
     def test_global_event_id_ranks_from_bounded_histogram(self):
         for size in (2, 3, 10, 100):

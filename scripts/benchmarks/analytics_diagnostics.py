@@ -172,9 +172,34 @@ def nested_cases(params, ref, layouts):
             yield 'Q35', layout, case, sql, dict(matches=len(http))
 
 
+def consumed_plan(dataset, collected):
+    """Read the actual Spark 4.1 physical plan after the action, without rerunning SQL."""
+    if collected:
+        return dataset.queryExecution().executedPlan()
+    # Dataset.javaRDD materializes a separate QueryExecution with row conversion.
+    # Its accumulators belong to that execution, not Dataset.queryExecution().
+    field = dataset.getClass().getDeclaredField('rddQueryExecution')
+    field.setAccessible(True)
+    execution = field.get(dataset)
+    if execution is None:
+        raise RuntimeError('Missing executed Spark 4.1 RDD plan')
+    return execution.executedPlan()
+
+
+def comet_metrics(node):
+    values = {}
+    metrics = node.metrics()
+    for key in ('output_rows','bytes_scanned','num_splits','elapsed_compute'):
+        metric = metrics.get(key)
+        if metric.isDefined():
+            values[key] = int(metric.get().value())
+    return values
+
+
 def physical_evidence(root):
     """Count distinct Spark plan nodes, including scans in pruning subqueries."""
     scans, seen, operators = [], set(), Counter()
+    comet = []
 
     def walk(node, in_subquery):
         plan_id = node.id()
@@ -183,6 +208,15 @@ def physical_evidence(root):
         seen.add(plan_id)
         kind = node.getClass().getSimpleName()
         operators[kind] += 1
+        if kind.startswith('Comet'):
+            metrics = comet_metrics(node)
+            comet.append(dict(operator=kind, metrics=metrics))
+            if kind == 'CometIcebergNativeScanExec':
+                schema = node.originalPlan().scan().readSchema()
+                scans.append(dict(operator=kind, readSchema=schema.simpleString(), columnar=node.supportsColumnar(),
+                                  subquery=in_subquery, metrics=metrics,
+                                  nativeScanExecuted=any(metrics.get(k,0)>0 for k in
+                                                         ('output_rows','bytes_scanned','num_splits'))))
         if kind in ('BatchScanExec','FileSourceScanExec'):
             schema = node.scan().readSchema() if kind == 'BatchScanExec' else node.requiredSchema()
             scans.append(dict(operator=kind, readSchema=schema.simpleString(),
@@ -195,10 +229,12 @@ def physical_evidence(root):
                 walk(children.next(), nested)
 
     walk(root, False)
-    aggregates = ('HashAggregateExec', 'ObjectHashAggregateExec', 'SortAggregateExec')
+    aggregates = ('HashAggregateExec', 'ObjectHashAggregateExec', 'SortAggregateExec', 'CometHashAggregateExec')
     return scans, dict(aggregateNodes=sum(operators[k] for k in aggregates),
-                       windowNodes=operators['WindowExec'], sortNodes=operators['SortExec'],
-                       shuffleExchanges=operators['ShuffleExchangeExec'],
+                       windowNodes=operators['WindowExec']+operators['CometWindowExec'],
+                       sortNodes=operators['SortExec']+operators['CometSortExec'],
+                       shuffleExchanges=operators['ShuffleExchangeExec']+operators['CometShuffleExchangeExec'],
+                       **(dict(cometOperators=comet) if comet else {}),
                        subqueryScans=sum(s['subquery'] for s in scans),
                        reusedExchanges=operators['ReusedExchangeExec'],
                        reusedSubqueries=operators['ReusedSubqueryExec'],
