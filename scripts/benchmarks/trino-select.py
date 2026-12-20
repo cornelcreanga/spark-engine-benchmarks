@@ -13,6 +13,22 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 
+READ_ONLY_CATALOG = {
+    'iceberg.security': 'read_only',
+    'fs.cache.enabled': 'false',
+    'iceberg.metadata-cache.enabled': 'false',
+    'iceberg.parquet-footer-cache.type': 'none',
+    'iceberg.rest-catalog.case-insensitive-name-matching': 'false',
+    'iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl': '0s',
+    'iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled': 'false',
+}
+
+
+def check_catalog(catalog):
+    for key, value in READ_ONLY_CATALOG.items():
+        if catalog.get(key) != value:
+            raise RuntimeError('Trino cache/read-only policy is missing: '+key)
+
 
 def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,7 +112,14 @@ def translate(sql, snapshot):
     versions = 0
     while i < len(t):
         if t[i:i+3] == ['VERSION', 'AS', 'OF']:
-            if t[i+3] != str(snapshot):
+            expected = snapshot
+            if isinstance(snapshot, dict):
+                # The local suite can join several independently pinned Iceberg tables.
+                name = ''.join(t[i-5:i])
+                if name not in snapshot:
+                    raise ValueError('Table is missing from the snapshot inventory')
+                expected = snapshot[name]
+            if t[i+3] != str(expected):
                 raise ValueError('SQL snapshot differs from reference')
             t[i:i+3] = ['FOR', 'VERSION', 'AS', 'OF']
             versions += 1
@@ -238,7 +261,6 @@ class Client:
             raise ValueError('Expected a plain coordinator URL without credentials/path')
         self.timeout = timeout
         self.session = session or {}
-        self.prepared = {}
 
     def request(self, method, path, sql=None):
         headers = {'X-Trino-User': 'sparkbench', 'X-Trino-Source': 'sparkbench-trino',
@@ -246,16 +268,9 @@ class Client:
         if self.session:
             headers['X-Trino-Session'] = ','.join(
                 k+'='+urllib.parse.quote(v, safe='') for k,v in self.session.items())
-        if self.prepared:
-            headers['X-Trino-Prepared-Statement'] = ','.join(k+'='+v for k,v in self.prepared.items())
         request = urllib.request.Request(self.base+path, data=sql.encode() if sql is not None else None,
                                          headers=headers, method=method)
         with urllib.request.urlopen(request, timeout=60) as response:
-            for added in response.headers.get_all('X-Trino-Added-Prepare', []):
-                key, value = added.split('=', 1)
-                self.prepared[key] = value
-            for removed in response.headers.get_all('X-Trino-Deallocated-Prepare', []):
-                self.prepared.pop(removed, None)
             body = response.read()
             return json.loads(body) if body else None
 
@@ -292,13 +307,9 @@ class Client:
             raise
 
     def describe(self, sql):
-        self.execute('PREPARE bench_query FROM ' + sql)
-        try:
-            described = self.execute('DESCRIBE OUTPUT bench_query')
-            # Columns: name, catalog, schema, table, type, type size, aliased.
-            return [r[4] for r in described['rows']]
-        finally:
-            self.execute('DEALLOCATE PREPARE bench_query')
+        # Send large watchlists and Q62 in the body, never in prepared statement headers.
+        described = self.execute('DESCRIBE OUTPUT (' + sql + ')')
+        return [r[4] for r in described['rows']]
 
 
 def run_suite(client, reference, output, selected, warmups, repetitions, workers, version):

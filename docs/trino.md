@@ -1,5 +1,11 @@
 # Trino SELECT benchmark on GKE
 
+For the 63-query suite on local Iceberg data, see the experimental
+[local comparison runner](local-comparison.md). It uses the same pinned
+Trino image and a local read-only REST catalog. The local timing runner uses a
+Java client and `EXPLAIN ANALYZE`. The GKE adapter below retains the original
+fingerprint workflow.
+
 For Q49–Q53 use the separate [local Parquet page index comparison](local-analytics.md#parquet-page-indexes).
 It runs Trino 484 twice per pair against the same Spark snapshot and checks the
 connector's skipped-row counter against the change in physical input positions.
@@ -56,6 +62,7 @@ Both coordinator and worker catalogs explicitly set:
 ```properties
 fs.cache.enabled=false
 iceberg.metadata-cache.enabled=false
+iceberg.parquet-footer-cache.type=none
 iceberg.rest-catalog.case-insensitive-name-matching=false
 iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl=0s
 iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled=false
@@ -66,7 +73,8 @@ iceberg.security=read_only
 `iceberg.metadata-cache.enabled=false` disables the coordinator's cross-query
 Iceberg metadata cache. This also removes the associated memory-cache configuration
 path: setting `fs.memory-cache.ttl` alongside it is rejected as unused by 484.
-No cache disk/service is mounted or installed. Metadata-only query optimization
+The [Parquet footer cache](https://trino.io/docs/current/connector/iceberg.html)
+is explicitly set to `none`. No cache disk or service is mounted or installed. Metadata-only query optimization
 is explicitly disabled. No result cache is configured.
 
 These are **configurable data and cross-query metadata caches**, not every cache
@@ -161,6 +169,13 @@ optimizer choices and sink CPU cost differ. Timings therefore include an engine
 specific result-consumption cost; compare plans and CPU rather than treating
 them as identical reader-only measurements. Startup, readiness, schema discovery,
 untimed EXPLAIN, report writing and metrics collection are outside the timer.
+
+The GKE Trino adapter uses fixed counts, by default one warm-up and two
+measurements. The [analytics sampling policy](local-analytics.md#adaptive-repetitions-and-timing)
+applies to the Spark analytics runners. For Trino, use client wall time for
+the end-to-end comparison and inspect saved `queryStats` for server timing
+when available. Keep each engine's phase breakdown separate. Spark's task
+span and Trino's server execution time have different boundaries.
 
 Results are in `PLAN/measurement/results/`:
 

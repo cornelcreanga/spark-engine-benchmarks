@@ -7,9 +7,12 @@ from collections import Counter
 from itertools import count, islice
 
 from analytics_pages import PAGE_IDS, distributed_pages, inspect_pages, page_parameters, point_candidates, select_pages
+from analytics_planning import THRESHOLDS, policy_columns, union_panel, union_sql
 from analytics_suites import SUITES, selection
+from analytics_timing import (case_medians, phase_intervals, repetition_target, timing_breakdown,
+                              write_medians)
 from analytics_diagnostics import (nested_cases, page_geometry, physical_evidence, selective_cases,
-                                   trace_summary, coverage, write_csv, consumed_plan)
+                                   trace_summary, coverage, write_csv, consumed_execution)
 from analytics_tables import HTTP, LAYOUTS, mixed_variant
 
 
@@ -113,13 +116,18 @@ class Queries:
         return [q for q in queries if q['id'] in self.choice['ids']]
 
     def calibration(self, queries, state):
-        self.check_regex_fixtures()
+        exporting = getattr(self.args, 'phase', None) == 'export'
+        if exporting:
+            self.powershell_hunt = json.loads((self.assets/'powershell-hunt.json').read_text())
+        else:
+            self.check_regex_fixtures()
         self.late_filter = self.choose_late_filter()
         self.zero_match = self.choose_zero_match()
-        self.powershell_selection = self.powershell_population()
-        self.powershell_selection.update(expectedMatches=(state['sessions'] + 65_535) // 65_536,
-            note='One positive per 65,536 launches, including one on the small correctness fixture.')
-        self.save('powershell-hunt-selection.json', self.powershell_selection)
+        if not exporting:
+            self.powershell_selection = self.powershell_population()
+            self.powershell_selection.update(expectedMatches=(state['sessions'] + 65_535) // 65_536,
+                note='One positive per 65,536 launches, including one on the small correctness fixture.')
+            self.save('powershell-hunt-selection.json', self.powershell_selection)
         self.save('late-filter-selection.json', self.late_filter)
         self.save('zero-match-selection.json', self.zero_match)
         source = self.views['map']
@@ -143,6 +151,8 @@ class Queries:
         params.update(region=lit(distribution['httpJoins']['region']),
                       chosen_domain=lit(keys['shredded']['value']))
         for query in queries:
+            if query['id'] == 'Q63':
+                params['union_customers'] = union_panel(self, source)
             if 'points' in query:
                 params['points'] = point_panel(self, source, query['points'])
             if query['id'] == 'Q22':
@@ -168,7 +178,7 @@ class Queries:
                 self.locations = {e.eventid:(e.path,e.pos) for e in events}
             self.save('page-index-selection.json', self.page_selection)
             params.update(page_parameters(self.page_selection, lit))
-        if pages or 'points' in params:
+        if not exporting and (pages or 'points' in params):
             snapshot = state['tables']['map']['snapshot']
             partitions = dict(self.sql(f"""SELECT file_path,partition FROM {self.map}.files
                                       VERSION AS OF {snapshot} WHERE content=0""").collect())
@@ -209,7 +219,9 @@ class Queries:
             (self.root/(name+'.sql')).write_text(text+';\n')
             if self.distributed:
                 reference.prepare(qid, case)
-            for rep in range(1-self.args.warmups, self.args.repetitions+1):
+            times = []
+            policy = self.args.sampling
+            for rep in range(1-self.args.warmups, policy['maxRepetitions']+1):
                 label = f'{name}-{rep}' if rep else name+'-warmup'
                 print('Executing',label,flush=True)
                 details = dict(evidence)
@@ -217,8 +229,7 @@ class Queries:
                 def execute():
                     start = time.perf_counter()
                     frame = self.reader.sql(text) if self.args.engine=='comet' else self.sql(text)
-                    if qid == 'Q55':
-                        details['sqlCreationSeconds'] = time.perf_counter() - start
+                    details['sqlCreationSeconds'] = time.perf_counter() - start
                     if qid in ('Q19','Q54'):
                         # The terminal collect lets Spark stop requesting partitions.
                         # Save this exact result for validation, since a rerun may
@@ -233,15 +244,20 @@ class Queries:
                 if trace:
                     trace.begin()
                 try:
-                    frame, output, collected = self.measured(label, execute, query=qid, table=layout,
-                                                             case=case, warmup=rep==0, repetition=rep)
+                    (frame, output, collected), record = self.measured(
+                        label, execute, query=qid, table=layout, case=case, warmup=rep==0,
+                        repetition=rep, return_record=True)
                 finally:
                     if trace:
                         ranges = json.loads(trace.finish())
                         self.save(label+'-reads.json', ranges)
                         reads = trace_summary(ranges, getattr(self, 'page_groups', []))
-                physical = (consumed_plan(frame._jdf, collected is not None)
-                            if self.args.engine=='comet' else frame._jdf.queryExecution().executedPlan())
+                execution = consumed_execution(frame._jdf, collected is not None)
+                intervals = phase_intervals(execution)
+                if collected is None:
+                    intervals.extend(phase_intervals(frame._jdf.queryExecution()))
+                timing = timing_breakdown(record['wallSeconds'], record['taskMetrics'], intervals)
+                physical = execution.executedPlan()
                 plan = physical.toString()
                 scans, operators = physical_evidence(physical)
                 (self.root/(label+'.plan.txt')).write_text(plan)
@@ -254,10 +270,14 @@ class Queries:
                 if not rep:
                     continue
                 summary.append(dict(label=label, query=qid, case=case, table=layout, evidence=details,
+                                    repetition=rep, **timing,
                                     plan={**join_evidence(plan), **operators},
                                     scans=scans, localReads=reads,
                                     fingerprint=output['fingerprint'], validation=verdict))
                 self.save('query-validation.json',summary)
+                times.append(record['wallSeconds'])
+                if rep == repetition_target(policy, times):
+                    break
         self.save('powershell-hunt-selection.json',self.powershell_selection)
         self.report(state, summary)
 
@@ -295,6 +315,10 @@ class Queries:
                 if 'listSizes' in query:
                     details = dict(listSize=rendered['list_size'], sqlBytes=len(text.encode()),
                                    matchingDomains=len(self.watchlist))
+                if qid == 'Q62':
+                    details = dict(sqlBytes=len(text.encode()), policyThresholds=len(THRESHOLDS))
+                if qid == 'Q63':
+                    details = dict(sqlBytes=len(text.encode()), branchCount=rendered['branch_count'])
                 yield qid, layout, case, text, details
         for diagnostic in self.choice['diagnostics']:
             if diagnostic == 'selective-decoding':
@@ -313,21 +337,26 @@ class Queries:
                 yield qid,layout,case,text,dict(diagnostic=diagnostic, **details)
 
     def report(self, state, summary):
-        measured = {r['label']:r for r in map(json.loads,self.records.read_text().splitlines()) if 'query' in r and not r['warmup']}
-        if len(measured) != len(summary) or set(measured) != {r['label'] for r in summary}:
+        records = [r for r in map(json.loads,self.records.read_text().splitlines()) if 'query' in r and not r['warmup']]
+        measured = {r['label']:r for r in records}
+        if (len(records) != len(measured) or len(measured) != len(summary)
+                or set(measured) != {r['label'] for r in summary}):
             raise RuntimeError('Missing or duplicated query measurements')
         results = [dict(row, wallSeconds=measured[row['label']]['wallSeconds'],
                         taskMetrics=measured[row['label']]['taskMetrics']) for row in summary]
         if self.args.trace_reads and not any(r['localReads']['bytes'] for r in results):
             raise RuntimeError('No local Hadoop Parquet reads captured for this selection')
+        medians = case_medians(results, self.args.sampling)
+        write_medians(self.root/'case-medians.csv', medians)
         write_csv(self.root/'diagnostics.csv',results)
         self.save('diagnostics.json',dict(selection=self.choice, results=results, unavailable=[
             'valuesDecoded','valuesSkipped','pagesDecompressed','decoderCpuTime','remoteRequests','remoteBytes',
             'cteMaterializedBytes'],
             notes='Page coverage describes matching rows in the files. Scan schemas are physical plan evidence. '
                   'Task input bytes and CPU include other work and do not establish selective decoding.'))
-        self.save('summary.json',dict(queries=len(self.choice['ids']), cases=len(summary)//self.args.repetitions,
+        self.save('summary.json',dict(queries=len(self.choice['ids']), cases=len(medians),
                   executions=len(summary), validated=len(summary), suites=self.choice['suites'],
+                  sampling=self.args.sampling, caseMedians=medians,
                   version=state['version'], snapshots={k:v['snapshot'] for k,v in state['tables'].items()},
                   warmupsPerCase=self.args.warmups, repetitions=self.args.repetitions,
                   validation=('Spark control queries on the pre-sort MAP, equivalent queries and bounded checks.'
@@ -358,7 +387,14 @@ def layout_fields(layout, params, shared):
 def cases(query, params, shared):
     for layout in query.get('layouts',['map']):
         values = layout_fields(layout,params,shared)
-        if 'points' in query:
+        if query['id'] == 'Q62':
+            for name in ('compact', 'expanded'):
+                yield layout, name, query['sql'], dict(values, policy_columns=policy_columns(name == 'expanded'))
+        elif 'branchCounts' in query:
+            for n in query['branchCounts']:
+                sql = union_sql(query['sql'], values['table'], values['union_customers'], n, shared.literal)
+                yield layout, f'branches-{n}', '{statement}', dict(values, statement=sql, branch_count=n)
+        elif 'points' in query:
             for tier in query['points']:
                 point = params['points'][tier]
                 probe = {k:shared.literal(point[k]) for k in ('id','cid','sid','kind')}

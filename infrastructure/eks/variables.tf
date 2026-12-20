@@ -244,7 +244,7 @@ variable "enabled_engines" {
 }
 variable "quanton_chart_version" {
   type    = string
-  default = "2.0.7"
+  default = "2.0.9"
   validation {
     condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.quanton_chart_version))
     error_message = "Pin an explicit Quanton Helm chart version."

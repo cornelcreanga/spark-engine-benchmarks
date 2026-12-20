@@ -37,16 +37,19 @@ control instead compare canonical MAP JSON to independently decoded values.
 
 ## Read the evidence
 
-Start with the run's `status.json`, `summary.json` and `diagnostics.csv`.
+Start with the run's `status.json`, `summary.json` and `case-medians.csv`.
+Use `diagnostics.csv` for the individual measurements behind each median.
 `diagnostics.json` joins each fingerprint and physical scan schema to the
 lightweight task counters for that execution. A blank optional CSV field means
 the counter does not apply or was unavailable.
 
 | Evidence | Meaning |
 |---|---|
+| `wallSeconds`, `planningSeconds`, `taskSpanSeconds`, `otherSeconds` | [Elapsed time and its components](local-analytics.md#adaptive-repetitions-and-timing). The task span includes gaps between stages. Compare it with executor CPU and bytes read to investigate a slow scan. |
 | `outputRows` | Rows consumed by the sink. For a count query the output has one row even if the predicate matched zero events |
 | `totalScans`, `subqueryScans` | Distinct physical scan nodes, including the subset inside subqueries such as dynamic partition pruning. Check `scans[].subquery` in the JSON report. These are plan counts, independent of file opens. |
 | `aggregateNodes` | Hash, object-hash and sort aggregates in the physical plan. Partial and final aggregates count separately. |
+| `sqlBytes`, `policyThresholds`, `branchCount`, `unionNodes` | Rendered SQL bytes for Q55, Q62 and Q63, number of Q62 thresholds, number of requested Q63 branches and observed physical union operators. One union can have many children. See the [planning cases](local-analytics.md#large-sql-and-many-branch-unions). |
 | `windowNodes`, `sortNodes`, `shuffleExchanges` | Counts of Spark window, sort and shuffle exchange operators. Inspect their keys to identify shared orderings. A local sort can occur without a shuffle. |
 | `windowPartitions`, `largestWindowRows` | Number of logical Q59 groups and size of the busiest group, computed independently from the pinned network events. Check actual task skew separately. |
 | `reusedExchanges`, `reusedSubqueries`, `cacheScans` | Spark reuse operators and scans of cached relations. Check which intermediate each operator serves before claiming [CTE reuse](local-analytics.md#cte-reuse-and-materialization). |
@@ -75,8 +78,9 @@ cannot establish network cost, multi-node scaling or performance at 1 TiB.
 ## Selective decoding
 
 The [parameterized variants](../scripts/benchmarks/analytics_diagnostics.py)
-add 31 cases to 11 existing cases. They preserve the original Q09 count,
-Q10 payload, Q15 absent-ID and Q17 lookup checks.
+add 31 cases to 19 standard cases, for 50 in `selective-decoding`.
+Q17 now contributes twelve standard lookups across three customers.
+The original Q09 count, Q10 payload and Q15 absent-ID checks remain.
 
 | Comparison | Controlled change |
 |---|---|
@@ -136,6 +140,10 @@ The controls live in `run-*/storage/` with the inventory in
 Iceberg tables stay unchanged. Filter presence alone cannot establish reader use.
 
 ## Local validation on 14 December 2026
+
+These counts predate the [revised fixture and SQL](analytics-observations.md).
+The current full selection with all three diagnostic suites has 181 cases.
+The measurements below describe the earlier queries and inputs.
 
 Spark 4.1.4 with Iceberg 1.12.0, ZSTD and Iceberg vectorization disabled
 validated the original 142 cases twice using the same tagged 10,000-event fixture.

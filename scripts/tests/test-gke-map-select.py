@@ -110,6 +110,8 @@ class Submission(unittest.TestCase):
         files = m.analytics_files(args)
         self.assertIn('dataset.targetBytes=53687091200', files['config/workloads/ocsf-analytics-s.properties'])
         self.assertIn('analytics_scaled.py',files)
+        self.assertIn('analytics_timing.py',files)
+        self.assertIn('analytics_planning.py',files)
         self.assertNotIn('prepared.json',files)
         args.phase = 'queries'
         with self.assertRaisesRegex(ValueError, 'prepared'):
@@ -124,7 +126,7 @@ class Submission(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'OSS'):
                 m.analytics_files(args)
 
-    def test_comet_full_submission(self):
+    def test_comet_and_analytics_submissions(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp=Path(tmp);m.STATE=tmp/'runs'
             connection=tmp/'connection.json'
@@ -138,7 +140,21 @@ class Submission(unittest.TestCase):
             m.write(m.STATE/'runtime-base.json',dict(files=files,application={'uri':'gs://example-bucket/app.jar','sha256':'example'},artifacts=dict(oss=[],comet=[])))
             app.kubectl=lambda *a,**kw:json.dumps({'items':[]})
             applied=[];app.apply=applied.append
+            def check_memory(heap, offheap, overhead, total):
+                command = applied[-1]['spec']['containers'][0]['command']
+                conf = dict(value.split('=',1) for i,value in enumerate(command) if i and command[i-1]=='--conf')
+                config = next(item for item in reversed(applied) if item['metadata']['name'].endswith('-config'))
+                props = dict(line.split('=',1) for line in config['data']['effective.properties'].splitlines())
+                self.assertEqual(command[command.index('--executor-memory')+1], f'{heap}g')
+                self.assertEqual(props['spark.executor.memory'], f'{heap}g')
+                self.assertEqual(conf['spark.executor.memoryOverhead'], f'{overhead}g')
+                self.assertEqual(props['spark.executor.memoryOverhead'], f'{overhead}g')
+                self.assertEqual(conf.get('spark.memory.offHeap.size','0g'), f'{offheap}g')
+                self.assertEqual(props.get('spark.conf.spark.memory.offHeap.size','0g'), f'{offheap}g')
+                self.assertEqual(conf.get('spark.memory.offHeap.enabled','false'), 'true' if offheap else 'false')
+                self.assertEqual(heap+offheap+overhead, total)
             app.submit()
+            check_memory(6,28,4,38)
             pod=applied[-1];container=pod['spec']['containers'][0];command=container['command']
             conf=dict(value.split('=',1) for i,value in enumerate(command) if i and command[i-1]=='--conf')
             self.assertEqual(conf['spark.executor.instances'],'14')
@@ -147,7 +163,6 @@ class Submission(unittest.TestCase):
             self.assertEqual(conf['spark.kubernetes.executor.request.cores'],'5')
             self.assertEqual(conf['spark.kubernetes.executor.limit.cores'],'5')
             self.assertEqual(command[command.index('--executor-cores')+1],'6')
-            self.assertEqual(conf['spark.memory.offHeap.size'],'30g')
             self.assertEqual(conf['spark.comet.expression.RLike.allowIncompatible'],'true')
             payload=json.loads(next(obj for obj in applied if obj['metadata']['name'].endswith('-runtime'))['data']['runtime.json'])
             template=json.loads(payload['files']['executor-template.json'])
@@ -162,17 +177,36 @@ class Submission(unittest.TestCase):
             self.assertNotIn('spark.comet.metrics.enabled',conf)
             self.assertTrue(all('credentialsSecret' not in str(obj) for obj in applied))
             args.task_slots=10;args.query_ids='Q06';args.warmups=0;args.repetitions=1
+            args.executor_budget=36
             # Keep fake submissions distinct without touching real generated state.
             from unittest.mock import patch
             with patch.object(m.datetime,'datetime') as clock:
                 clock.now.return_value.strftime.return_value='custom-slots'
                 clock.now.return_value.isoformat.return_value='2026-01-01T00:00:00Z'
                 app.submit()
+            check_memory(6,26,4,36)
             command=applied[-1]['spec']['containers'][0]['command']
             self.assertEqual(command[command.index('--executor-cores')+1],'10')
             self.assertEqual(command[command.index('--query-ids')+1],'Q06')
             self.assertEqual(command[command.index('--warmups')+1],'0')
             self.assertEqual(command[command.index('--repetitions')+1],'1')
+            self.assertNotIn('--short-query-seconds', command)
+            args.executor_budget=38
+            args.engine, args.size = 'oss', 'analytics-s'
+            args.prepared = tmp/'prepared.json'
+            tables = {'map':dict(table='bench.analytics_s_v1.events_map')}
+            tables.update({str(i):{} for i in range(9)})
+            m.write(args.prepared, dict(version='analytics-v1', tables=tables))
+            args.short_query_seconds, args.short_repetitions = 2.5, 7
+            with patch.object(m.datetime,'datetime') as clock:
+                clock.now.return_value.strftime.return_value='adaptive'
+                clock.now.return_value.isoformat.return_value='2026-01-01T00:01:00Z'
+                app.submit()
+            check_memory(32,0,6,38)
+            command = applied[-1]['spec']['containers'][0]['command']
+            self.assertIn('/opt/spark/bench/run-analytics-gke.py', command)
+            self.assertEqual(command[command.index('--short-query-seconds')+1], '2.5')
+            self.assertEqual(command[command.index('--short-repetitions')+1], '7')
 
 
 if __name__=='__main__':unittest.main()

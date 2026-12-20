@@ -1,4 +1,19 @@
-# DataFusion Comet
+# Spark compaction engines
+
+Choose the runtime separately from the workload and resource preset.
+These are the Kubernetes compaction profiles used by `scripts/bench`.
+
+| Runtime | Spark | Iceberg | Deployment |
+|---|---|---|---|
+| [OSS](../config/engines/oss.properties) | 4.0.2 | 1.12.0 | Default control for preparation, validation and restoration |
+| [Comet 1.2.0](../config/engines/comet.properties) | 4.0.2 | 1.11.0 | Build the Comet image |
+| [Gluten 1.7.0](../config/engines/gluten.properties) | 4.0.2 | 1.10.0 | Build with the x86 Velox bundle |
+| [Quanton](quanton.md) | 3.5.2 | Bundled | Licensed image and separate operator |
+
+The [local analytics](local-analytics.md), [GKE query](gke.md) and [EMR](emr.md)
+runners have their own versions and memory budgets.
+
+## DataFusion Comet
 
 `config/engines/comet.properties` pins Comet 1.2.0 for Spark 4.0 / Scala 2.13,
 with Iceberg runtime and AWS bundle 1.11.0. It enables the Comet plugin, native
@@ -15,15 +30,17 @@ tests Spark 4.1.4 / Iceberg 1.12 with Comet 1.2 on retained MAP/VARIANT tables.
 That experimental read-only overlay does not change this default 1.11 profile.
 
 ```bash
-scripts/bench image config/local/my-cluster.properties config/engines/comet.properties
+scripts/bench image config/local/my-cluster.properties config/engines/oss.properties config/engines/comet.properties
+scripts/bench prepare config/local/my-cluster.properties
 scripts/bench run config/local/my-cluster.properties config/engines/oss.properties config/engines/comet.properties
 ```
 
-Both engines run once against the same table and `benchmark_input` tag. The
-generator creates the baseline on the first invocation and reuses it when schema
-and generator settings match. The OSS 1.12.0 control image
-prepares, validates, and restores the baseline; the Comet benchmark uses Iceberg
-1.11.0. Both OSS Spark and Trino independently validate output before restoration.
+`prepare` generates or reuses the tagged input when the dataset fingerprint
+matches. Each `run` resets to `benchmark_input` before each engine and restores
+the baseline after the measurement and any validation. The workload and site
+choose `benchmark.repetitions`. Set `validation.enabled=true` to run the OSS
+control check. An [independent Trino read](dataset.md) also requires
+`validation.trino.enabled=true` and a configured validator.
 
 The old binary `cid` partition source caused Comet 1.1.0 to fall back to JVM scans;
 string IDs remove that type restriction. Native writes still depend on Comet's
@@ -32,12 +49,15 @@ and `IcebergCommit`, and output Parquet footers for the `(Comet)` writer marker.
 Metadata-table queries may fall back. Comparing OSS 1.12.0 with Comet/Iceberg 1.11.0
 also includes an Iceberg-version difference and does not isolate Comet alone.
 
-References: [Comet 1.1 installation](https://datafusion.apache.org/comet/user-guide/1.1/installation.html),
-[Iceberg integration](https://datafusion.apache.org/comet/user-guide/1.1/iceberg.html),
-[native writes](https://datafusion.apache.org/comet/user-guide/1.1/iceberg-writes.html),
-[memory tuning](https://datafusion.apache.org/comet/user-guide/1.1/tuning/memory.html).
+See the Comet 1.2 guides for [installation](https://datafusion.apache.org/comet/user-guide/1.2/installation.html),
+[Iceberg integration](https://datafusion.apache.org/comet/user-guide/1.2/iceberg.html)
+and [memory tuning](https://datafusion.apache.org/comet/user-guide/1.2/tuning/memory.html).
 
 ## Gluten + Velox
+
+For the Java Minikube SELECT runner, use the separate
+[Spark 4.1 Gluten/Velox profile](gluten-comparison.md) with `--engine gluten`.
+The following configuration applies to the compaction runner.
 
 `config/engines/gluten.properties` runs Apache Gluten 1.7.0
 with the Velox backend on Spark 4.0.2, with Iceberg 1.10.0, the version Gluten is built against.

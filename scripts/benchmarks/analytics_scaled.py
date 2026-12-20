@@ -1,10 +1,15 @@
 """Scale checks without collecting the event table on the driver."""
 from analytics_queries import cases, suite
+from analytics_planning import CUSTOMERS, EVENT_TYPES
 from analytics_reference import check_estimates, fingerprint
 
 
 def reference_case(qid, case):
     """Choose one control for equivalent cases, independent of physical layout."""
+    if qid == 'Q62':
+        return qid, 'compact'
+    if qid == 'Q63':
+        return qid, 'branches-1'
     if qid == 'Q17':
         return qid, case.split('-')[0] + '-base'
     if qid in ('Q55', 'Q57') or (qid == 'Q56' and case != 'filtered') or (
@@ -60,6 +65,7 @@ class ScaleReference:
             ('Q60','base'): halves['firstOnly'] + halves['secondOnly'] + halves['both'],
             ('Q61','base'): halves['both'], ('Q61','except'): halves['firstOnly'],
             ('Q61','intersect-all'): halves['intersectAll'], ('Q61','except-all'): halves['exceptAll'],
+            ('Q63','branches-1'): CUSTOMERS * len(EVENT_TYPES),
         }
         ids = set(app.choice['ids'])
         if 'Q22' in ids:

@@ -25,7 +25,8 @@ def analytics_files(args):
         raise ValueError('Cannot select queries during preparation')
     files = {name:(ROOT/'scripts/benchmarks'/name).read_text() for name in (
         'run-analytics-gke.py', 'analytics_tables.py', 'analytics_queries.py', 'analytics_suites.py',
-        'analytics_diagnostics.py', 'analytics_reference.py', 'analytics_scaled.py', 'analytics_pages.py', 'cdc_model.py')}
+        'analytics_diagnostics.py', 'analytics_timing.py', 'analytics_reference.py', 'analytics_scaled.py',
+        'analytics_pages.py', 'analytics_planning.py', 'cdc_model.py')}
     for profile in ('ocsf-analytics-v1', 'ocsf-analytics-s'):
         path = 'config/workloads/' + profile + '.properties'
         files[path] = (ROOT/path).read_text()
@@ -208,8 +209,9 @@ class Gke:
                 and executors>2*int(c['nodes'])):
             raise ValueError('38 GiB executors fit at most two per C4 16-vCPU GKE node; use --executors 10 on five nodes, or explicitly select a different memory/node configuration')
         task_slots=getattr(args,'task_slots',6)
-        oss_heap='30g' if budget==36 else '32g'
-        comet_offheap='28g' if budget==36 else '30g'
+        # Keep each executor inside the selected pod budget, including off-heap memory.
+        heap,overhead=(6,4) if args.engine=='comet' else (budget-6,6)
+        offheap=budget-heap-overhead
         current=json.loads(self.kubectl('get','pods','-o','json'))
         if any(p['metadata']['name'].startswith('map-') and p['status']['phase'] in ['Pending','Running'] for p in current['items']):
             raise RuntimeError('A query driver is already active; collect it before proceeding')
@@ -223,9 +225,12 @@ class Gke:
           'catalog.service':'none','catalog.uri':'http://iceberg-rest:8181','catalog.warehouse':'gs://'+c['bucket']+'/warehouse',
           'storage.backend':'gcs','gcs.projectId':c['project'],'validation.enabled':'false',
           'spark.shufflePartitions':'280','spark.executor.instances':str(executors),
-          'spark.executor.cores':str(task_slots),'spark.executor.memory':oss_heap if args.engine=='oss' else '4g',
-          'spark.executor.memoryOverhead':'6g' if args.engine=='oss' else '4g',
+          'spark.executor.cores':str(task_slots),'spark.executor.memory':f'{heap}g',
+          'spark.executor.memoryOverhead':f'{overhead}g',
           'spark.driver.cores':'5','spark.driver.memory':'15g','spark.driver.memoryOverhead':'3g'}
+        if offheap:
+            props.update({'spark.conf.spark.memory.offHeap.enabled':'true',
+                          'spark.conf.spark.memory.offHeap.size':f'{offheap}g'})
         if args.size=='smoke':props.update({'dataset.targetBytes':'1073741824','dataset.buckets':'2',
           'dataset.calibrationRows':'100','dataset.minBatches':'4','dataset.maxBatchRows':'10000','dataset.partitions':'6',
           'dataset.sizeTolerance':'0.15','spark.shufflePartitions':'12'})
@@ -245,7 +250,7 @@ class Gke:
           'spark.kubernetes.authenticate.driver.serviceAccountName':'spark-bench','spark.kubernetes.authenticate.executor.serviceAccountName':'spark-bench',
           'spark.kubernetes.driver.pod.name':name,'spark.driver.bindAddress':'0.0.0.0','spark.driver.port':'7078',
           'spark.blockManager.port':'7079','spark.executor.extraClassPath':'/opt/spark/bench/jars/*:/opt/spark/bench/spark-bench-jobs.jar','spark.driver.memoryOverhead':'3g','spark.driver.cores':'5',
-          'spark.executor.instances':str(executors),'spark.executor.memoryOverhead':'6g' if args.engine=='oss' else '4g',
+          'spark.executor.instances':str(executors),'spark.executor.memoryOverhead':props['spark.executor.memoryOverhead'],
           'spark.kubernetes.executor.request.cores':'5','spark.kubernetes.executor.limit.cores':'5',
           'spark.kubernetes.executor.podTemplateFile':'/opt/spark/bench/executor-template.json',
           'spark.kubernetes.executor.node.selector.cloud.google.com/gke-nodepool':'benchmark',
@@ -277,10 +282,10 @@ class Gke:
           'spark.shuffle.manager':'org.apache.spark.sql.comet.execution.shuffle.CometShuffleManager',
           'spark.comet.expression.RLike.enabled':'true','spark.comet.expression.RLike.allowIncompatible':'true',
           'spark.comet.enabled':'true','spark.comet.scan.icebergNative.enabled':'true','spark.comet.explain.fallback.enabled':'true',
-          'spark.comet.scan.icebergNative.dataFileConcurrencyLimit':'2','spark.memory.offHeap.enabled':'true','spark.memory.offHeap.size':comet_offheap,
+          'spark.comet.scan.icebergNative.dataFileConcurrencyLimit':'2','spark.memory.offHeap.enabled':'true','spark.memory.offHeap.size':f'{offheap}g',
           'spark.comet.shuffle.compression.codec':'zstd','spark.comet.exec.spill.compression.codec':'zstd'})
         command=['--driver-class-path','/opt/spark/bench/jars/*:/opt/spark/bench/spark-bench-jobs.jar','--master','k8s://https://kubernetes.default.svc:443','--deploy-mode','client','--name',name,
-                 '--driver-memory','15g','--executor-memory',oss_heap if args.engine=='oss' else '4g',
+                 '--driver-memory','15g','--executor-memory',props['spark.executor.memory'],
                  '--executor-cores',str(task_slots),'--jars','/opt/spark/bench/spark-bench-jobs.jar']
         for k,v in conf.items():command+=['--conf',k+'='+v]
         uri='gs://'+c['bucket']+'/query-results/'+name
@@ -288,6 +293,10 @@ class Gke:
         command+=['/opt/spark/bench/'+script,'--properties','/config/effective.properties','--output','/work/results',
                   '--results-uri',uri,'--phase',args.phase,'--engine',args.engine]
         command+=['--warmups',str(getattr(args,'warmups',1)),'--repetitions',str(getattr(args,'repetitions',2))]
+        if analytics and getattr(args,'short_query_seconds',None) is not None:
+            command+=['--short-query-seconds',str(args.short_query_seconds)]
+        if analytics and getattr(args,'short_repetitions',None) is not None:
+            command+=['--short-repetitions',str(args.short_repetitions)]
         if getattr(args,'query_ids',None):command+=['--query-ids',args.query_ids]
         if getattr(args,'expected_snapshot',None):command+=['--expected-snapshot',str(args.expected_snapshot)]
         if getattr(args,'drop_smoke',False):command+=['--drop-smoke']
@@ -347,6 +356,7 @@ class Gke:
 
 
 def main():
+    from analytics_timing import add_sampling_options, sampling_policy
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('action',choices=['images','bootstrap','submit','watch'])
     p.add_argument('--connection',type=Path,required=True)
@@ -362,9 +372,18 @@ def main():
     p.add_argument('--query-ids',help='Comma-separated query IDs; use a reference to reuse parameters')
     p.add_argument('--warmups',type=int,choices=[0,1],default=1)
     p.add_argument('--repetitions',type=int,choices=range(1,11),default=2)
+    add_sampling_options(p)
     p.add_argument('--executors',type=int,help='Explicit preparation/query executor count; defaults to 1 smoke / 14 full')
     p.add_argument('--executor-budget',type=int,choices=[36,38],default=38,help='Total executor container GiB; 36 fits three pods per C4 16-vCPU GKE node')
-    args=p.parse_args();g=Gke(args);getattr(g,args.action)()
+    args=p.parse_args()
+    if args.short_query_seconds is not None or args.short_repetitions is not None:
+        if (args.action, args.size, args.phase) != ('submit', 'analytics-s', 'queries'):
+            p.error('Short-query sampling is available for analytics-s query submissions')
+        try:
+            sampling_policy(args, True)
+        except ValueError as exc:
+            p.error(str(exc))
+    g=Gke(args);getattr(g,args.action)()
 
 
 if __name__=='__main__':main()

@@ -3,7 +3,11 @@
 The [query catalog](query-catalog.md) explains what each query returns, why
 it is included, which queries to compare and what to inspect in the results.
 
-Run **61 queries in 124 cases** over one hour of synthetic OCSF events. The suite
+For a performance-only comparison including Gluten/Velox, Trino and Quanton, use the
+[Minikube runner](local-comparison.md). It shares one set of
+parameters and reads only retained table layouts.
+
+Run **63 queries in 129 cases** over one hour of synthetic OCSF events. The suite
 checks the data model, joins and SQL results on local Spark 4.1.4 and Iceberg
 1.12.0. It uses a fresh Hadoop catalog inside a local Docker volume mount.
 The existing [Minikube prototype](minikube.md) and its 15-query registry remain
@@ -58,8 +62,9 @@ python3 scripts/benchmarks/local-analytics.py --phase queries --output build/ana
 | `nested` | 10 | 52 | Compare four representations, including one leaf vs the full HTTP object and header names vs full headers |
 | `storage` | 3 | 27 | Metadata, point lookups, projection width, Bloom and dictionary controls |
 | `windows` | 6 | 14 | Q05, Q21, Q28, Q56, Q58 and Q59, including the comparison cases without windows |
-| `distributed` | 23 | 34 | Inspect joins, windows, set operations, exchanges, shuffle and spill using the local Spark runner |
-| `full` | 61 | 124 | All standard cases. Default when no selection is given |
+| `planning` | 3 | 11 | Compare Q55 literal lists, Q62 risk rules and Q63 union branches |
+| `distributed` | 25 | 39 | Inspect joins, windows, set operations, exchanges, shuffle and spill using the local Spark runner |
+| `full` | 63 | 129 | All standard cases. Default when no selection is given |
 
 Q54 replaces Q46 in `core` so the routine selection stays at 25 IDs. Use
 `distributed` or `full` for Q46's complete ordering across partitions. Its
@@ -77,7 +82,7 @@ See the [exact selections](../scripts/benchmarks/analytics_suites.py).
 python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
   --suite core --suite page-index --trino-page-index --repetitions 2
 
-# All 61 IDs and 52 additional diagnostic cases, for 176 Spark cases per repetition.
+# All 63 IDs and 52 additional diagnostic cases, for 181 Spark cases per repetition.
 python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
   --suite full --suite selective-decoding --suite nested --suite storage --trace-reads
 ```
@@ -108,10 +113,12 @@ python3 scripts/benchmarks/local-analytics.py --size s --phase queries --output 
   --suite full --vectorized --repetitions 2
 ```
 
-Local S requests eight CPUs, an 18 GiB container limit and a 14 GiB JVM heap.
+Local S requests eight CPUs and an 18 GiB container limit. OSS uses a 14 GiB
+JVM heap. See [Comet memory settings](#compare-apache-datafusion-comet-locally).
 Separate generation and preparation jobs use two CPU slots per task. Separate
-query jobs use one. The example requests vectorized Iceberg reads, two
-measured executions per standard case and zero warm-ups (248 measurements).
+query jobs use one. The example requests vectorized Iceberg reads, zero
+warm-ups and two initial measurements per case. With the default short-query
+policy the 129 standard cases produce 258 to 645 measurements.
 Inspect each scan's columnar flag to verify actual plan coverage. The local warehouse retains the original and sorted MAP
 snapshots and six join tables. Budget space for both MAP snapshots, the join
 tables, one additional full layout and Spark shuffle and spill. Check actual
@@ -134,7 +141,7 @@ writer. It restores the original task allocation and verifies the SQL
 settings before measuring. Preparation stays outside query timings.
 
 To retry one derived layout, use the same prepared directory, vectorization
-setting and repetition count. The following command runs only the ten MIXED
+setting and sampling policy. The following command runs only the ten MIXED
 cases in a new run directory. The previous run remains intact. Match source
 snapshot IDs, query parameters, control fingerprints and measurement
 settings before reporting the results of separate attempts together.
@@ -146,7 +153,7 @@ python3 scripts/benchmarks/local-analytics.py --size s --phase queries --output 
 
 The scale checks compare distributed fingerprints to controls over the
 pre-sort MAP and pinned join inputs. Equivalent cases share a control.
-Q14, Q17, Q22, Q60 and Q61 also check output cardinalities. Q31 compares
+Q14, Q17, Q22, Q60, Q61 and Q63 also check output cardinalities. Q31 compares
 the sum of group counts with the independently measured HTTP overlap.
 Q29 checks exact machine rates and percentile rank. Q54 verifies the actual
 returned subset against the customer and event IDs. Q46 checks partition
@@ -155,6 +162,55 @@ Spark SQL semantics with the measured run. Keep the independent small
 Python reference as a separate correctness check. Warm-ups are recorded
 separately and excluded from the measured summary. Local timings describe
 one machine. See [GKE](gke.md#analytics-s-pilot) for a distributed deployment.
+
+## Adaptive repetitions and timing
+
+The S pilot starts with two measured runs for each query, table and case.
+If their median wall time is **below five seconds**, it adds three runs.
+The reported median includes all five. At exactly five seconds the case
+stops at two. Each layout and parameter choice gets its own decision, so
+Q55 with 10 domains can run more times than Q55 with 10,000.
+
+To warm each case once and use this policy on an existing S dataset, run
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --size s --phase queries --output build/analytics/s \
+  --suite full --vectorized --warmups 1 --repetitions 2 --short-query-seconds 5 --short-repetitions 5
+```
+
+- `--repetitions` sets the initial count. Local smoke defaults to one fixed
+  run. Set a positive `--short-query-seconds` to enable extra runs on smoke.
+- `--short-repetitions` sets the **total** for fast cases. An explicit total
+  must exceed the initial count and can be at most ten. The default adds
+  runs up to five only when the initial count is smaller.
+- `--short-query-seconds 0` keeps the count fixed. For a published comparison,
+  use the same fixed count and warm-up policy across engines. Adaptive pilots
+  can give a faster engine more chances to benefit from warm caches.
+- Warm-ups are validated and excluded from both the decision and the median.
+  The local default is zero. Use `--warmups 1` when first-use overhead
+  could push a short case over the threshold.
+
+Start with `case-medians.csv` or `summary.json` → `caseMedians`. Each row
+has the actual count, initial median, **`medianSeconds`** for the full
+sample, range and component medians. Compare cases with equal weight unless
+you have an explicit workload mix. Pooling repetitions overweights fast cases.
+
+Each measured row in `diagnostics.csv` and `diagnostics.json` breaks down
+end-to-end `wallSeconds`, from SQL submission through result consumption and
+hashing. Validation and plan capture happen outside this interval.
+
+| Field | What it measures |
+|---|---|
+| `planningSeconds` | Time Spark records for parsing, analysis, optimization and physical planning. Overlapping tracker intervals count once. Time inside the task span goes to that span. |
+| `taskSpanSeconds` | Elapsed time from first task launch to last task completion on the driver, including gaps between stages. Parallel tasks overlap. Use `executorCpuNs` separately to assess CPU work. |
+| `otherSeconds` | Remaining wall time, which can include driver setup, scheduling before the first task, untracked planning, JVM/Python calls and result transfer. |
+
+Spark timestamps have millisecond resolution. These three fields add up per
+execution when available. Their independent medians can come from different
+runs. Missing evidence leaves the affected fields blank. `sqlCreationSeconds`
+times the call that creates the DataFrame and overlaps planning. Keep it
+separate from the sum. Adaptive sampling leaves Spark SQL adaptive query
+execution (AQE) unchanged.
 
 ## Compare Apache DataFusion Comet locally
 
@@ -170,13 +226,15 @@ python3 scripts/benchmarks/local-analytics.py --size s --phase queries --output 
 ```
 
 Both S jobs have eight local CPU slots and an 18 GiB container limit. Comet
-uses an 8 GiB JVM heap and 6 GiB of Spark off-heap memory. OSS uses a 14 GiB
-heap. The Comet run uses its shuffle manager and ZSTD for shuffle and native
+uses a 6 GiB JVM heap and 8 GiB of Spark off-heap memory. OSS uses a 14 GiB
+heap. Both leave 4 GiB for other memory use. The [earlier S run](analytics-observations.md)
+used an 8 GiB heap and 6 GiB off-heap for Comet. Check `plan.json` before
+comparing runs. The Comet run uses its shuffle manager and ZSTD for shuffle and native
 spill. Calibration, reference queries and temporary layout writes run in a
 separate Spark SQL session with Comet disabled. The two sessions share a
 Spark context. Spark still handles unsupported operators in measured queries.
 
-Compare runs by case and repetition. Check snapshot IDs, literal selections,
+Compare case medians and check the sample counts. Check snapshot IDs, literal selections,
 logical fingerprints, physical layout sizes and validation outcomes. Rotated
 layouts are rebuilt from the same sorted MAP and have new snapshot IDs.
 Q29 allows approximate values and Q54 allows any valid subset. Retain the
@@ -293,7 +351,7 @@ groups, so file ranges may overlap.
 ### 5. Exercise the query suite
 
 The launcher combines [Q01–Q15](../sql/select/queries.json) with
-[Q16–Q61](../sql/select/analytics-v1.json). The original queries run on MAP.
+[Q16–Q63](../sql/select/analytics-v1.json). The original queries run on MAP.
 Q06 and Q13 use two observed HTTP keys. The inherited template names
 `shredded` and `residual` have no physical significance here.
 
@@ -313,6 +371,8 @@ Q06 and Q13 use two observed HTTP keys. The inherited template names
 | Q57 | Equivalent Boolean predicates with overlapping and null inputs |
 | Q58–Q59 | Window ordering, ranking ties, repartitioning and cumulative sums under skew |
 | Q60–Q61 | Full outer reconciliation and distinct or duplicate-preserving intersection and difference |
+| Q62 | A machine risk report with 28 thresholds written as a score or 224 explicit Boolean combinations |
+| Q63 | The same 32 customer and event class groups from one query or 8 and 32 disjoint branches |
 
 ## Checking selectivity after generation
 
@@ -444,6 +504,44 @@ the full outer join and the set operators against those two counts.
 | `EXCEPT` | One row if A is positive and B is zero |
 | `EXCEPT ALL` | The positive excess of A over B, or zero copies |
 
+## Large SQL and many-branch unions
+
+Use a prepared fixture to run the five new MAP cases. Substitute your
+prepared directory for `build/analytics/reuse`.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --phase queries --output build/analytics/reuse \
+  --query-ids Q62,Q63 --vectorized --warmups 1 --repetitions 2
+```
+
+Use `--suite planning` in place of `--query-ids Q62,Q63` to include Q55's six
+watchlist cases. All three share the [sampling and timing policy](#adaptive-repetitions-and-timing).
+For S, add `--size s` and use the prepared S directory. Both new queries
+work with existing revision 2 snapshots.
+
+- [Q62](query-catalog.md#q62-expanded-risk-policies) compares a compact
+  score with the same report written as a 50 KB expression tree. Check
+  `policyThresholds`, `sqlBytes`, planning time, task span and the saved
+  physical plans. The Python reference scores each active machine once.
+- [Q63](query-catalog.md#q63-many-branch-union-all) compares 1, 8 and 32
+  branches. The runner ranks customers with all four classes by combined
+  event count, breaking ties by customer ID, then selects eight ranks
+  spanning the range. Check `union_customers` in `parameters.json` before
+  comparing runs. Compare `branchCount`, `unionNodes`, `totalScans`, input
+  bytes and task counts. The Python reference groups the events once.
+
+At scale, the two checks use the compact report and the single grouped scan
+over the pre-sort MAP snapshot as controls. Q63 requires exactly 32 output
+groups. Calibration, SQL generation and control queries run outside timing.
+
+**Local Comet observation.** An initial Q62 prototype with 64 thresholds
+exhausted the 5 GiB heap on the 10,000-event fixture. Spark reported a
+540.4 MiB task binary. The standard case uses 28 thresholds, fully qualified
+signal names and 224 explicit conditions. The 52,401-byte statement passed
+two measured runs with the same Comet 1.2.0 settings. Spark still reported
+a 272 MiB task binary. Check the driver log for large task warnings when
+comparing engines or increasing concurrency.
+
 ## Parquet page indexes
 
 Run the five [page queries](../sql/select/analytics-v1.json) in Spark and compare
@@ -457,7 +555,7 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/pages \
 ```
 
 Add `--phase queries` to reuse this prepared warehouse. Omit `--query-ids`
-to run all 124 Spark cases before the five Trino comparisons. The standard
+to run all 129 Spark cases before the five Trino comparisons. The standard
 Spark run includes the five queries and file checks. The extra Trino step
 requires `--trino-page-index`.
 
@@ -483,7 +581,8 @@ with one node, three CPUs, 4 GiB memory and a 2 GiB heap. A read-only local
 Iceberg REST endpoint serves the pinned table. Both containers share an isolated
 loopback network and mount the warehouse read-only. Each pair uses identical SQL
 and verifies `bench.parquet_use_column_index` via `SHOW SESSION`. The first
-repetition runs off then on. The next reverses that order.
+repetition runs off then on. The next reverses that order. Each query gets
+one pair per measured Spark MAP repetition for that case.
 
 Inspect `run-*/trino-page-index/status.json` and `summary.json` along with the
 Spark status. Each pair includes the Spark fingerprint, Trino fingerprints,
@@ -498,16 +597,20 @@ requires a separate measurement.
 
 ## How to read the results
 
-- `prepared.json` holds the ten schemas, snapshot IDs, sizes, logical fingerprints
-  and distributions. Check occupied partitions, customers, active machines, class
+- `prepared.json` describes the retained tables, including schemas, snapshot
+  IDs, sizes, logical fingerprints and distributions. Expect ten tables on
+  the default smoke fixture and seven when rotating layouts. For the other
+  three, inspect each run's `layout-*.json`. Check occupied partitions, customers, active machines, class
   counts, header lengths and linked findings before drawing conclusions.
 - Under each run, inspect `status.json`, `summary.json`, `query-validation.json`,
   rendered SQL, plans, calibrated parameters, per-case output and
   `executions.jsonl`. Check the status as well as the number of validated cases.
-  Two repetitions of the full suite produce 248 Spark query executions.
+  Two fixed repetitions of the full suite produce 258 Spark query executions.
+  See [adaptive repetitions and timing](#adaptive-repetitions-and-timing)
+  for case medians and the planning and task breakdown.
   `suite-selection.json` records the selection. `diagnostics.csv` gives one row
   per execution. `diagnostics.json` includes the scan schemas and task counters.
-- A bounded Python calculation reads the pinned MAP and join inputs and checks
+- On the smoke fixture a bounded Python calculation reads the pinned MAP and join inputs and checks
   the result counts and two sums of SHA-256 halves for deterministic cases.
   Q54 checks the size, IDs and values of the returned subset. The reference shares the canonical
   opaque attribute digest with Spark. These fingerprints are probabilistic.
@@ -520,7 +623,7 @@ requires a separate measurement.
   launcher uses ZSTD, disables vectorized Iceberg reads by default and disables adaptive execution,
   and preserves Iceberg data grouping. Inspect join operators and event-ID
   exchanges in the validation report. Other exchanges may still occur.
-- Use these results for correctness and plan diagnostics. The local sort target
+- Use these results for correctness and plan diagnostics. The smoke sort target
   is 8 MiB. Cold-cache and multi-node comparisons require separate runs. The
   Python reference collects inputs on the driver and rejects fixtures over
   50,000 rows. The [S profile](#run-the-s-profile) uses distributed controls.

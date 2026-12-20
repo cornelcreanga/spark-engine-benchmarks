@@ -86,6 +86,13 @@ class Trino(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.Client('http://user:password@example.org')
 
+    def test_large_sql_description_stays_in_request_body(self):
+        client = m.Client('http://127.0.0.1:8080')
+        sql = "SELECT 1 WHERE 'x' IN (" + ','.join(f"'domain{i}'" for i in range(10000)) + ')'
+        with patch.object(client, 'execute', return_value={'rows':[['n','','','','bigint']]}) as execute:
+            self.assertEqual(client.describe(sql), ['bigint'])
+            execute.assert_called_once_with('DESCRIBE OUTPUT ('+sql+')')
+
     def test_plan_is_offline_and_cache_policy_is_enforced(self):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp);fixture.reference(temp/'ref')
@@ -106,6 +113,7 @@ class Trino(unittest.TestCase):
             for cfg in cluster.plan['configs'].values():
                 self.assertIn('fs.cache.enabled=false',cfg['data']['bench.properties'])
                 self.assertIn('iceberg.metadata-cache.enabled=false',cfg['data']['bench.properties'])
+                self.assertIn('iceberg.parquet-footer-cache.type=none',cfg['data']['bench.properties'])
                 self.assertNotIn('fs.memory-cache.ttl',cfg['data']['bench.properties'])
             cluster.plan['configs']['worker']['data']['bench.properties'] = cluster.plan['configs']['worker']['data']['bench.properties'].replace('fs.cache.enabled=false','fs.cache.enabled=true')
             (temp/'plan/plan.json').write_text(json.dumps(cluster.plan))

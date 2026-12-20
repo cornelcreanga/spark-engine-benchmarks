@@ -6,6 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from analytics_tables import HTTP
+from analytics_timing import PHASES
 
 # One basis point is 0.01 percent. Use integer counts for the bounded fixture.
 BASIS_POINTS = (0, 1, 10, 100, 1000, 10000)
@@ -172,10 +173,10 @@ def nested_cases(params, ref, layouts):
             yield 'Q35', layout, case, sql, dict(matches=len(http))
 
 
-def consumed_plan(dataset, collected):
-    """Read the actual Spark 4.1 physical plan after the action, without rerunning SQL."""
+def consumed_execution(dataset, collected):
+    """Read the actual Spark 4.1 execution after the action, without rerunning SQL."""
     if collected:
-        return dataset.queryExecution().executedPlan()
+        return dataset.queryExecution()
     # Dataset.javaRDD materializes a separate QueryExecution with row conversion.
     # Its accumulators belong to that execution, not Dataset.queryExecution().
     field = dataset.getClass().getDeclaredField('rddQueryExecution')
@@ -183,7 +184,7 @@ def consumed_plan(dataset, collected):
     execution = field.get(dataset)
     if execution is None:
         raise RuntimeError('Missing executed Spark 4.1 RDD plan')
-    return execution.executedPlan()
+    return execution
 
 
 def comet_metrics(node):
@@ -231,6 +232,7 @@ def physical_evidence(root):
     walk(root, False)
     aggregates = ('HashAggregateExec', 'ObjectHashAggregateExec', 'SortAggregateExec', 'CometHashAggregateExec')
     return scans, dict(aggregateNodes=sum(operators[k] for k in aggregates),
+                       unionNodes=operators['UnionExec']+operators['CometUnionExec'],
                        windowNodes=operators['WindowExec']+operators['CometWindowExec'],
                        sortNodes=operators['SortExec']+operators['CometSortExec'],
                        shuffleExchanges=operators['ShuffleExchangeExec']+operators['CometShuffleExchangeExec'],
@@ -274,18 +276,18 @@ def write_csv(path, results):
     with path.open('w',newline='') as stream:
         writer = csv.writer(stream)
         hit_fields = ['matches','matchingFiles','matchingMapPages','rowsInMatchingPages','valuePageBytes',
-                      'listSize','matchingDomains','sqlBytes','sqlCreationSeconds',
+                      'listSize','matchingDomains','sqlBytes','sqlCreationSeconds','policyThresholds','branchCount',
                       'windowPartitions','largestWindowRows']
         read_fields = ['files','calls','bytes','uniqueBytes','mapValuePagesTouched','mapValuePageBytes']
         plan_fields = ['aggregateNodes','subqueryScans','reusedExchanges','reusedSubqueries','cacheScans',
-                       'windowNodes','sortNodes','shuffleExchanges']
+                       'windowNodes','sortNodes','shuffleExchanges','unionNodes']
         tasks = ['inputBytes','executorCpuNs','shuffleReadBytes','shuffleWriteBytes',
                  'memoryBytesSpilled','diskBytesSpilled','maxTaskPeakExecutionMemoryBytes']
-        writer.writerow(['label','outputRows','wallSeconds','columnarScans','totalScans',*hit_fields,
+        writer.writerow(['label','outputRows','wallSeconds',*PHASES,'columnarScans','totalScans',*hit_fields,
                          *['local'+k[0].upper()+k[1:] for k in read_fields],*tasks,*plan_fields])
         for r in results:
             scans = r['scans']
-            writer.writerow([r['label'],r['fingerprint'][0],r['wallSeconds'],
+            writer.writerow([r['label'],r['fingerprint'][0],r['wallSeconds'],*(r[k] for k in PHASES),
                              sum(s['columnar'] for s in scans),len(scans),
                              *(r['evidence'].get(k) for k in hit_fields),
                              *((r['localReads'] or {}).get(k) for k in read_fields),

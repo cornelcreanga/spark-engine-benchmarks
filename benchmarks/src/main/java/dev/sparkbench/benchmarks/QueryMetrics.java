@@ -10,16 +10,42 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
+import java.util.Map;
 
 /** Lightweight task counters for one sequential SELECT or preparation action. */
 public final class QueryMetrics {
     private final SparkSession spark;
-    private final TaskCounters counters = new TaskCounters();
+    private final TaskCounters counters;
 
     public QueryMetrics(SparkSession spark) throws Exception {
+        this(spark, null);
+    }
+
+    /** A job group scopes task events and enables per-stage duration collection. */
+    public QueryMetrics(SparkSession spark, String jobGroup) throws Exception {
         this.spark = spark;
+        counters = new TaskCounters(jobGroup);
         spark.sparkContext().listenerBus().waitUntilEmpty(30000);
         spark.sparkContext().addSparkListener(counters);
+    }
+
+    /** One observation per task attempt. The executor number is local to this measurement. */
+    public record TaskSample(
+            int index,
+            int attempt,
+            int executor,
+            boolean successful,
+            long launchMs,
+            long finishMs,
+            Long runMs,
+            Long cpuNs,
+            Long inputBytes,
+            Long shuffleReadBytes,
+            Long diskSpillBytes) {}
+
+    /** Read after finish(). Keys identify a stage and its attempt number. */
+    public Map<String, List<TaskSample>> tasksByStage() {
+        return counters.tasksByStage;
     }
 
     /** Consume all projected values without allowing an aggregate to remove a sort. */
@@ -98,7 +124,7 @@ public final class QueryMetrics {
     public String finish() throws Exception {
         try {
             spark.sparkContext().listenerBus().waitUntilEmpty(30000);
-            return Json.encode(counters.values());
+            return Json.encode(counters.queryValues());
         } finally {
             spark.sparkContext().removeSparkListener(counters);
         }

@@ -88,15 +88,16 @@ class ConfigureTest(unittest.TestCase):
             root = Path(tmp) / "repo"
             values = Path(tmp) / "onehouse-values.yaml"
             values.write_text("onehouseConfig: {secret: DO-NOT-PRINT-THIS}\n")
-            connection = dict(CONNECTION, quanton={"enabled": True, "chart_version": "2.0.7", "operator_namespace": "quanton-operator", "ai_agent_enabled": False})
+            example = module.ROOT / "infrastructure/eks/examples/quanton-connection.json.example"
+            connection = json.loads(example.read_text())
             with patch.object(module, "ROOT", root):
                 path = module.quanton_values_file(values)
                 commands = module.bootstrap_commands(connection, root / "config/local/personal-eks.properties", path)
             provision = next(i for i,c in enumerate(commands) if "provision" in c)
             install = next(i for i,c in enumerate(commands) if c[0] == "helm")
             self.assertLess(provision, install)
-            self.assertIn("--version", commands[install])
-            self.assertIn("2.0.7", commands[install])
+            helm = commands[install]
+            self.assertEqual(helm[helm.index("--version") + 1], "2.0.9")
             self.assertIn("quantonOperator.jobNamespaces={spark-bench}", commands[install])
             self.assertIn("onehouseConfig.enableAIAgent=false", commands[install])
             self.assertIn(str(values), commands[install])
@@ -108,13 +109,14 @@ class ConfigureTest(unittest.TestCase):
             root = Path(tmp) / "repo"
             values = Path(tmp) / "onehouse-values.yaml"
             values.write_text("sensitive: NEVER-LOG-THIS\n")
-            connection = dict(CONNECTION, quanton={"enabled": True, "chart_version": "2.0.7", "operator_namespace": "quanton-operator", "ai_agent_enabled": False})
+            connection = dict(CONNECTION, quanton={"enabled": True, "chart_version": "9.8.7", "operator_namespace": "quanton-operator", "ai_agent_enabled": False})
             fixture = Path(tmp) / "connection.json"
             fixture.write_text(json.dumps(connection))
             with patch.object(module, "ROOT", root), patch("sys.argv", ["eks-configure.py", "personal", "--plan-bootstrap", "--connection-file", str(fixture), "--onehouse-values", str(values)]), patch.object(module.subprocess, "run") as run, patch.object(module.subprocess, "check_output") as output, patch("builtins.print") as printed:
                 module.main()
             run.assert_not_called()
             output.assert_not_called()
+            self.assertIn("9.8.7", str(printed.call_args))
             self.assertNotIn("NEVER-LOG-THIS", str(printed.call_args))
             self.assertFalse((root / "config/local").exists())
 

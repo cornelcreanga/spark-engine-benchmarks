@@ -10,6 +10,7 @@ from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
 from fractions import Fraction
 
+from analytics_planning import CUSTOMERS, EVENT_TYPES, THRESHOLDS
 from analytics_tables import HTTP
 from cdc_model import row_hash
 
@@ -153,6 +154,38 @@ def machine_activity(events, start):
     }
 
 
+def risk_report(events, fleet):
+    """Score each active machine directly, independent of the SQL truth table."""
+    incoming, outgoing = Counter(), Counter()
+    errors = set()
+    for event in events:
+        if event.eventtype == 'network_activity':
+            incoming[machine(event)] += event.traffic__bytes_in
+            outgoing[machine(event)] += event.traffic__bytes_out
+        elif event.eventtype == 'http_activity' and event.http_response__code >= 400:
+            errors.add(machine(event))
+    departments = defaultdict(list)
+    for key in incoming:
+        device = fleet[key]
+        score = (device.risk_score + 8 * device.is_critical
+                 + 6 * (outgoing[key] > incoming[key]) + 4 * (key in errors))
+        departments[device.department].append((score, 2 if device.is_critical else 1))
+    return [(dept, len(machines),
+             *(sum(weight for score,weight in machines if score >= t) for t in THRESHOLDS))
+            for dept,machines in departments.items()]
+
+
+def union_report(events, customers):
+    """Aggregate once by key, independent of branch boundaries."""
+    totals = defaultdict(list)
+    for event in events:
+        if event.cid in customers and event.eventtype in EVENT_TYPES:
+            totals[event.cid, event.eventtype].append(event.severity_id)
+    if len(totals) != CUSTOMERS * len(EVENT_TYPES):
+        raise RuntimeError('Q63 customer panel has empty groups')
+    return [(*key, len(values), sum(values)) for key,values in totals.items()]
+
+
 class Reference:
     def __init__(self, app, params):
         self.expected = {}
@@ -282,6 +315,8 @@ class Reference:
                 out[59,case], self.evidence['Q59',case] = running_traffic(net,key)
         if {'Q60','Q61'}.intersection(app.choice['ids']):
             out.update(machine_activity(events, start))
+        if 'Q63' in app.choice['ids']:
+            out[63] = union_report(events, p['union_customers'])
         out[20] = [(cid, len({e.eventid for e in rows}), len({e.sid for e in rows}))
                    for cid, rows in group(events, lambda e: e.cid).items()]
         if 'Q21' in app.choice['ids']:
@@ -309,6 +344,8 @@ class Reference:
 
         out = self.expected
         fleet = {machine(m): m for m in read('inventory')}
+        if 'Q62' in app.choice['ids']:
+            out[62] = risk_report(events, fleet)
         people = group(read('history'), machine)
         scores = {x.eventid: x for x in read('enrichment')}
         out[23] = counts((fleet[machine(e)].department, e.eventtype) for e in events)

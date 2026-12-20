@@ -2,8 +2,7 @@
 
 For a first OSS smoke test, follow [Getting started](getting-started.md). This guide
 contains the detailed environment, multi-engine and corporate-account options.
-Basic metrics are the default; detailed collection is opt-in.
-
+The comparison presets enable basic metrics. Detailed collection is opt-in.
 
 `infrastructure/eks/` creates the AWS benchmark environment using Terraform >=1.10.
 The AWS provider is locked in `.terraform.lock.hcl`. The same configuration works
@@ -12,7 +11,8 @@ provider rejects credentials for an unexpected account ID. Nothing is deployed b
 building, validating, or running the mocked tests.
 
 It creates an EKS control plane with explicit IAM access entries, test-sized
-managed EC2 workers, encrypted gp3/io2 worker disks, ECR repositories for OSS/Comet/Gluten,
+managed EC2 workers, encrypted gp3/io2 worker disks, ECR repositories for
+OSS and other selected engines that require local image builds,
 a private benchmark S3 bucket, scoped IRSA roles, a Glue database and scoped Glue
 permissions, and CNI/DNS/kube-proxy/EBS CSI/Metrics Server add-ons. Glue is the default catalog.
 The Spark Operator, namespace and RBAC remain declaratively managed by the
@@ -192,8 +192,9 @@ Each uses fourteen five-core executors (38 GiB per executor container), the same
 15 GiB driver heap + 3 GiB driver overhead, one repetition and disabled data
 verification. The initial suite runs only sort compaction. All engines reuse the
 same OCSF table/seed and baseline snapshot; the engine-specific Iceberg versions
-are retained for binary compatibility. The full dataset target is 1 TiB; the schema and distribution come from
-`config/base.properties`; the smoke overlay selects 1 GiB of input with
+are retained for binary compatibility. The [full workload](../config/workloads/ocsf-1t-sort.properties) targets
+1 TiB and inherits its distribution from [the OCSF defaults](../config/workloads/ocsf-default.properties).
+The smoke overlay selects 1 GiB of input with
 one single-core executor and smaller per-process memory budgets. These S3/EKS tests do not have the old
 local-filesystem pre-cache stage, so their cache/storage conditions differ from
 the earlier Minikube warm-filesystem results.
@@ -287,13 +288,14 @@ python3 scripts/infra/eks-configure.py personal --comparison
 python3 scripts/infra/eks-configure.py personal --comparison --smoke
 ```
 
-These generate `config/local/personal-comparison.properties` and
-`personal-comparison-smoke.properties`, inheriting the actual deployment settings
-and including the shared workload file. This requires amd64 workers and OSS,
-Comet and Quanton enabled in the infrastructure output. The shared comparison
-resource settings deliberately override per-account workload defaults; append
-site-specific overrides after the include or use a derived shared workload for
-another resource experiment, then inspect the resulting engine manifests.
+The two files inherit `personal-eks.properties`. The generated
+`personal-comparison.properties` selects the 1 TiB workload and comparison
+preset. The `personal-comparison-smoke.properties` overlay selects 1 GiB and
+the smoke preset. Both require amd64 workers and OSS, Comet and Quanton in
+the infrastructure output. Explicit CPU and memory settings inherited from
+the site still win over the resource preset. Use a separate child overlay for
+local changes so regeneration preserves them. Inspect each engine manifest
+before scheduling pods.
 
 Image preparation and real test commands below are for later execution only;
 they are not part of the offline checks:
@@ -315,11 +317,10 @@ runner `--strategy binpack` or planner `--strategy binpack|both`.
 
 Quanton uses its operator-managed Spark 3.5.2 image and bundled Iceberg. Its
 34 GiB executor allocation is split using `offHeapRatio=30/34` (4 GiB JVM,
-30 GiB native), plus 4 GiB overhead. Enable the Quanton bootstrap using the
-external home-directory values file described below; never build a vendor image
-or copy that file into this project. Native read/write requests for Comet remain
-enabled. Inspect actual plans/fallback logs on the first authorized live smoke
-run. Live AWS/runtime validation remains to be done.
+30 GiB native), plus 4 GiB overhead. Follow the [Quanton bootstrap and upgrade guide](quanton.md)
+for the external values file, chart version and CRD checks. The licensed
+Minikube check covered a small aggregation. Validate EKS access and inspect
+the physical plans and fallback logs for each engine on the actual workload.
 
 ## Teardown and retained data
 

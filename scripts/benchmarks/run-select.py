@@ -188,7 +188,7 @@ class Experiment:
     def sql(self, statement):
         return self.spark.sql(statement)
 
-    def measured(self, label, fn, **extra):
+    def measured(self, label, fn, *, return_record=False, **extra):
         self.spark.sparkContext.setJobGroup(label, label)
         metrics = self.jvm.dev.sparkbench.benchmarks.QueryMetrics(self.spark._jsparkSession)
         started_at = datetime.now(timezone.utc).isoformat()
@@ -197,16 +197,17 @@ class Experiment:
         try:
             result = fn()
             elapsed = time.perf_counter() - start
-            return result
         except Exception:
             status = "failed"
             raise
         finally:
             elapsed = time.perf_counter() - start if status == "failed" else elapsed
             counters = json.loads(metrics.finish())
-            self.record(dict(label=label, startedAt=started_at, wallSeconds=elapsed, status=status, taskMetrics=counters, **extra))
+            record = dict(label=label, startedAt=started_at, wallSeconds=elapsed, status=status, taskMetrics=counters, **extra)
+            self.record(record)
             self.spark.sparkContext.setLocalProperty("spark.jobGroup.id", None)
             self.spark.sparkContext.setLocalProperty("spark.job.description", None)
+        return (result, record) if return_record else result
 
     def stats(self, table):
         return self.sql(f"SELECT count(*) AS files,sum(file_size_in_bytes) AS bytes,sum(record_count) AS rows FROM {table}.files").first().asDict()

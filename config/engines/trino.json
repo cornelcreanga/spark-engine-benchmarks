@@ -18,6 +18,7 @@
     "gcs.auth-type": "APPLICATION_DEFAULT",
     "fs.cache.enabled": "false",
     "iceberg.metadata-cache.enabled": "false",
+    "iceberg.parquet-footer-cache.type": "none",
     "iceberg.rest-catalog.case-insensitive-name-matching": "false",
     "iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl": "0s",
     "iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled": "false"

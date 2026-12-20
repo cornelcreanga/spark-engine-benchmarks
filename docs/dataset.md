@@ -11,7 +11,7 @@ of this OCSF MAP dataset, bucketed by event ID and updated every minute. It is a
 full-scale design. The [local Structured Streaming smoke](structured-streaming-cdc.md)
 implements a smaller bounded producer and checkpointed MoR/DV sink.
 
-Every profile generates one wide table from
+The shared generator creates the source MAP table from
 [pinned OCSF 1.9.0 definitions](https://schema.ocsf.io/1.9.0/)
 (`bench.events.machine_events_ocsf_public` by default) as calibrated process sessions
 (see [Calibrated sessions](#calibrated-sessions)). The row builder supports all 86
@@ -128,8 +128,8 @@ described above. Column promotion follows the profile: every field a session set
 the 200 promoted columns, and the remaining slots go to the paths most often populated under the
 profile's class mix. The table still has 206 columns and the same partitioning.
 
-A private profile can be kept outside the repository, under the gitignored `calibration/` and
-`config/local/` directories, and selected with `dataset.calibration` in a configuration there.
+Keep private calibration data outside the repository. Set `dataset.calibration`
+in an ignored `config/local/` overlay to the path of that file.
 Parent fan-out and per-machine vocabularies only match a profile at realistic density, so scale
 `dataset.customers` and `dataset.systemsPerCustomer` with the byte target. The profile is embedded in
 `job.properties` when the configuration is loaded, and results record only its SHA-256.
@@ -140,19 +140,27 @@ profile in `dataset-generator/src/test/resources/calibration/`.
 
 Defaults preserve the requested 512 MiB target, 3 minimum input files, 10 GiB file-group limit, 100 concurrent rewrites, partial progress enabled, and at most 10 partial commits. The default sort order is `eventtype ASC, cid ASC, sid ASC`. Customer-only partitioning adds `eventtime ASC` as the fourth sort key. Generation retains a small-file baseline for the subsequent sort rewrite.
 
-Generation creates the `benchmark_input` tag. The OSS control image runs a separate restoration job before and after every engine repetition. The compaction job restores on entry. For runner-managed successful runs it retains the compacted snapshot until both independent validators finish; the runner restores in `finally`. Failed jobs and standalone compaction jobs attempt their own restoration. Restoration uses `set_current_snapshot`. The baseline tag, `gc.enabled=false`, and absence of snapshot expiration/orphan cleanup retain the original input files.
+Generation creates the `benchmark_input` tag. The control engine resets to
+that snapshot before each repetition. On success, the runner keeps the
+compacted snapshot selected through any configured validation, then restores
+the baseline. Failed or standalone compaction jobs attempt restoration
+themselves. If the runner cannot confirm that writers have stopped, it aborts
+before attempting a concurrent restore. The normal compaction workflow uses
+`set_current_snapshot` and retains the original files.
 
 The measured interval covers the rewrite procedure and commits. It excludes scheduling, Spark startup, snapshot restoration, checksum queries, and metadata queries. Content checks compare row count and two order-independent hash sums covering every column, with canonical map ordering. These are probabilistic fingerprints, not exhaustive row comparisons. Failed groups reported by partial progress fail the run.
 
-Every successful compaction is checked before restoration, outside the timed interval:
+With `validation.enabled=true`, the runner checks output before restoration,
+outside the timed interval. The first two checks run in the control job.
+The third is optional on Kubernetes.
 
-1. **OSS Spark** reads every column from the compacted table and the retained baseline snapshot. Row count and two order-independent hash sums must match, with canonical map ordering.
+1. **The Spark control job** reads every column from the compacted table and the retained baseline snapshot. Row count and two order-independent hash sums must match, with canonical map ordering.
 2. **Iceberg statistics** are recomputed from readable files: each file's record count and every top-level primitive column's value count, null count, lower bound, and upper bound must agree with stored Iceberg metrics. Input tables request full metrics (`write.metadata.metrics.default=full`), so truncated or missing bounds fail validation. File sizes must be positive. Map contents participate in the data fingerprint; map leaf bounds are not compared.
 3. **Trino** independently scans every column of both snapshots and compares its row count and aggregate checksum. Its `SHOW STATS` table row count must also agree with its scan. Trino checks its own baseline-versus-output checksum, rather than assuming Spark and Trino hash functions share a binary representation.
 
-When validation is enabled, both configured validators must finish successfully before a repetition is reported as verified. A validation or restoration failure fails the repetition and aborts the suite. `verification.json` records that final verdict; the CSV summarizer excludes deferred output without a verdict from successful timings. This is relaxed hash-based equality, not an exhaustive multiset comparison. Validation scans can be expensive and deliberately do not count toward compaction throughput.
+Every enabled validator must pass for a repetition to be verified. A validation or restoration failure fails the repetition and aborts the suite. `verification.json` records that final verdict; the CSV summarizer excludes deferred output without a verdict from successful timings. This is relaxed hash-based equality, not an exhaustive multiset comparison. Validation scans can be expensive and deliberately do not count toward compaction throughput.
 
-The OSS Spark validator runs when validation is enabled; Trino is disabled by default. To add it, set `validation.trino.enabled=true`, `validation.trino.pod`, `validation.trino.server`, and `validation.trino.catalog` to an existing pod containing the CLI and a configured Iceberg connector. Its CLI uses `validation.trino.cliHeap` and `validation.trino.cliJar`. Provisioning does not create validator services.
+OSS Spark is the usual control engine. Trino is disabled by default. To add it, set `validation.trino.enabled=true`, `validation.trino.pod`, `validation.trino.server`, and `validation.trino.catalog` to an existing pod containing the CLI and a configured Iceberg connector. Its CLI uses `validation.trino.cliHeap` and `validation.trino.cliJar`. Provisioning does not create validator services.
 
 Manual validation of the currently selected snapshot, without restoring it:
 
@@ -169,7 +177,7 @@ scripts/bench reset config/local/my-cluster.properties
 
 The suite aborts after a failed run and attempted restoration. A local file lock prevents concurrent runners targeting the same context/namespace/table. Use one runner with no other writers or maintenance jobs; this is not a distributed lock. SparkApplications, ConfigMaps, snapshots, and output files remain for inspection. Cleanup is manual after preserving results.
 
-Input files and snapshots are identical across repetitions. Cache state is uncontrolled: the framework does not clear JVM, OS, filesystem, or object-store caches. Engine order follows the command line. Control caches externally for cold-cache experiments.
+Input files and snapshots are identical across repetitions. Cache state is uncontrolled: the framework does not clear JVM, OS, filesystem, or object-store caches. Engine order follows the command line unless `benchmark.alternateOrder=true` reverses it on even repetitions. Control caches externally for cold-cache experiments.
 
 ## Bin-pack compaction and optional validation
 
@@ -190,7 +198,9 @@ Results distinguish execution success from validation: `validationStatus=skipped
 Use `--strategy binpack` with any engine instead of creating strategy-specific
 engine profiles. In a configuration file,
 `benchmark.compactionStrategy` accepts `sort` (default) or `binpack`, and
-`validation.enabled` accepts `true` (default) or `false`.
+`validation.enabled` accepts `true` or `false`. The base profile enables
+validation. The generated EKS settings and the 1 GiB and 1 TiB comparison
+workloads disable it. Check the resolved configuration for your run.
 
 ### Optional PowerShell inline stress mix
 

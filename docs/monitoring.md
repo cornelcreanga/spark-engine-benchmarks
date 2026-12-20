@@ -5,7 +5,7 @@ Detailed node counters and executor profiling described below are opt-in experim
 They can affect performance; do not mix their results with lightweight measurements
 without reporting the instrumentation difference.
 
-# Node and pod utilization
+## Node and pod utilization
 
 The EKS comparison profiles enable `monitoring.enabled=true` independently of data
 validation. Terraform installs the Metrics Server EKS add-on, with 15-second
@@ -83,7 +83,9 @@ Counter deltas exclude resets, duplicate timestamps and gaps over 60 seconds;
 short-lived failed executors may have incomplete coverage. Metrics from completed
 runs cannot be reconstructed without contemporaneous samples.
 
-For existing AWS EBS/EC2 I/O-limit checks, use the read-only collector separately:
+For AWS EBS and EC2 I/O-limit checks, use the read-only collector separately.
+Replace the example timestamps with the UTC start and end of your own run.
+Collect while the worker nodes still exist.
 
 ```bash
 python3 scripts/monitoring/collect-aws-io.py --context YOUR_CONTEXT --region eu-central-1 \

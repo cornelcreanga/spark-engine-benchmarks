@@ -1,242 +1,248 @@
 # Distributed data lake benchmark roadmap
 
-**Review date: 12 December 2026.** This roadmap records the findings and priorities
-from the review of the working tree. [Q01–Q15](../sql/select/README.md) were
-executable at the time.
+**Updated 19 December 2026.** The [query catalog](query-catalog.md) covers
+**63 implemented queries, 129 standard cases and 52 optional diagnostics**.
+[Q64–Q71](#proposed-queries) are proposals. The next milestone is a repeatable
+**200 GiB comparison on multiple workers and object storage** using the
+existing queries. It can proceed while the new cases are developed.
 
-**Implementation update.** The [local analytics suite](local-analytics.md) now
-covers Q01–Q61, including [46 additional queries](../sql/select/analytics-v1.json).
-The five initial phases cover a dense one-hour profile, the frozen scalar schema,
-four representations, independent join tables and local query validation.
-The multi-day profile below remains a separate future experiment. Retain the
-one-hour baseline for comparability. The 200 GiB and 1 TiB analytics profiles
-now use [50 customer-only buckets](local-analytics.md#choosing-50-customer-buckets)
-and sort by event type, customer, machine and event time.
-The checklist below tracks broader distributed and cross-engine work.
-The [25-query core](local-analytics.md#choose-a-suite) and separate
-[reader diagnostics](reader-diagnostics.md) now cover selectivity, within-page
-density, Top N projection, nested-field selection, Bloom filters and dictionary
-encoding locally. Direct decoder counters and remote request measurements for
-these variants remain open.
+**How many reads pay for sorting an Iceberg table?** Measure the same query
+mix on small files, after bin-packing and after sorting. Repeat after updates
+and deletes to see how long the benefit lasts. Publish correctness, latency,
+resource use and maintenance cost together so readers can judge the trade-off
+for their own workloads.
 
-The goal is a public, reproducible benchmark for distributed data lake operations.
-The project already has deterministic OCSF events, retained Iceberg snapshots,
-sort and bin-pack compaction, cross-engine query checks, native execution
-evidence and a [local CDC recovery test](structured-streaming-cdc.md).
+[Current coverage](#current-coverage) · [Milestones](#milestones) ·
+[Proposed queries](#proposed-queries) · [Engine scenarios](#engine-scenarios) ·
+[Table lifecycle](#table-lifecycle) · [Publication](#public-results)
 
-**How many reads does it take to recover the cost of sorting a table?**
-Answer this first by running a fixed query mix on the same logical rows in
-small files, after bin-packing and after sorting. Repeat after updates and
-deletes to see how long the benefit lasts.
+## Current coverage
 
-## Prioritized checklist
-
-- [ ] **1. Extend the existing suite.** Start with [Q16–Q22](#first-extensions-on-the-retained-map-snapshot) on the retained MAP snapshot. Add parameter selection, independent expected results, Spark and Trino fixtures, and executed-plan checks.
-- [ ] **2. Connect compaction and reads.** Run the [layout comparison](#the-first-publishable-comparison) and calculate break-even for a declared query mix. Standardize timing boundaries before publishing comparisons.
-- [ ] **3. Expand the dataset.** Add a separate [multi-day profile](#proposed-distributed-analytics-profile), machine inventory and enrichment history. Pin every table to a named snapshot.
-- [ ] **4. Exercise distributed execution.** Add [Q23–Q30](#proposed-queries-beyond-the-current-snapshot), then test planning overhead, nested data and schema evolution. Record actual join strategies, filters, task skew and spill.
-- [ ] **5. Measure mutable tables.** Replay a fixed change log and compare reader performance and correctness before and after maintenance.
-- [ ] **6. Publish comparable results.** Add concurrent readers, a scheduled writer and scale-out runs. Publish [separate results by workload](#public-results) with raw samples, resource allocations and explicit validation outcomes.
-
-## What the original 15 queries measure
-
-| Existing workloads | What they exercise | What remains open |
+| Area | Implemented and checked | Open question |
 |---|---|---|
-| Q01, Q02, Q03 | Minute rollup, top 100 customer/executable pairs, exact distinct machines per destination | Baseline scan costs, high distinct cardinality within groups, large string grouping, multiple distinct aggregates |
-| Q04, Q12, Q14 | Self-joins of event subsets, including a bounded anti-join and pre-aggregated three-way correlation | Independent tables, selective build sides, runtime filtering, hot keys, temporal attribution across repeated PIDs |
-| Q05 | LAG on observed minute counts | A sort over raw events, rolling frames, per-group ranking, spill |
-| Q06, Q13 | Two simultaneous attribute probes and expansion followed by key counting | Cost per key, typed nested leaf reads, array predicates, value processing after expansion |
-| Q07 | All fields for the first ten minutes for the customer of the busiest machine | Projection width at fixed selectivity, frequent versus uncommon customers, hour pruning |
-| Q08, Q11 | Rule bank and a rare filtered regex search that may have zero hits | Ordinary substring and prefix matching, computed keys, controlled positive rates |
-| Q09, Q10, Q15 | Count versus payload at a calibrated activity/severity predicate, plus an absent ID with overlapping bounds | Successful ID lookup, key batches, and the same predicate at different projection widths |
+| SQL execution | Aggregations, joins, windows, CTEs, predicates and set operations. Spark and Comet each passed all 129 standard cases on the revised 10,000-event fixture. | Can engines reduce work early on large groups, skewed inputs and joins with changing selectivity? |
+| SQL planning | [Q62 and Q63](query-catalog.md#large-sql-and-many-branch-unions) compare expanded risk rules and up to 32 union branches with equivalent shorter statements. Q55 varies literal count. | Which costs rise with SQL complexity and how much repeated I/O do branches cause at scale? |
+| Columnar reads | Four payload representations, progressive lookup predicates, [reader diagnostics](reader-diagnostics.md) and paired [Trino page-index checks](local-analytics.md#parquet-page-indexes). | Which pages and values were actually decoded? How much work reaches object storage? |
+| Distributed execution | Spark controls run against the pre-sort MAP snapshot. The [GKE analytics S adapter](gke.md#analytics-s-pilot) supports OSS Spark. Local Spark and Comet expose plan and task counters. | What changes across workers with remote shuffle, spill, adaptive plans and different file layouts? |
+| Iceberg lifecycle | Tagged snapshots, sort and bin-pack compaction, restoration and a separate [streaming CDC recovery test](structured-streaming-cdc.md) with v3 deletion vectors. | What do readers pay for deletes, evolving schemas, changing partition specs and growing metadata? |
+| Operations and portability | The separate [GKE Trino adapter](trino.md) runs the original 15 MAP queries. A [licensed Quanton check](quanton.md#what-has-been-verified) ran an in-memory aggregation on AMD64. The [local timing adapters](local-comparison.md) render all 63 IDs. End-to-end execution and cross-engine result checks remain open. | Which cases work across engines on identical files? How do concurrent clients, writes and failures affect latency and correctness? |
 
-The [200 GiB profile](../config/workloads/ocsf-200g-select.properties) inherits the [default identity counts](../config/workloads/ocsf-default.properties) through the 10 GiB profile. The [generator](../dataset-generator/src/main/java/dev/sparkbench/dataset/Identities.java) assigns exactly one of the 16 customers to each of 16 buckets. Each has 32 machines. The one-hour range bounds the window input of Q05 at 512 × 60 = 30,720 rows total and Q03 at 512 distinct machines **per group**. Q03 can still have many destination groups. A 10-minute filter can reject rows and files but cannot drop other hours on this input.
+### Which results can be compared?
 
-## Proposed distributed analytics profile
+- **Four-engine timing.** Use the [Java comparison runner](local-comparison.md#result-consumption-and-timing)
+  to establish a new baseline. The earlier fingerprint consumer added per-row
+  conversion and hashing. Trino also eliminated Q46's sort in that run.
+  Keep the old samples out of rankings under the new contract.
+- **Original S run.** The [50 GiB observations](analytics-observations.md)
+  cover the earlier 116-case suite, two measurements per case and one machine.
+  Q08 and Q15 contributed 43.1% of the net time saved with Comet. Neither
+  engine reported remote shuffle reads or Spark task disk spill during the
+  timed queries. Report individual categories alongside any aggregate.
+- **Current revision.** Generator `analytics-v1-r2` retains the schema and
+  changes the input fingerprint. Q11, Q14, Q17, Q22, Q31, Q60 and Q61 now
+  have [revised populations or predicates](analytics-observations.md#what-changed-when-we-regenerated-the-fixture).
+  Q17 now has three targets × four stages. Generate a fresh baseline and
+  preserve the original S snapshots and results separately.
+- **Larger profiles.** The [machine activity replay](analytics-observations.md#how-scale-affects-the-keys)
+  estimates 993 first-half-only and 1,018 second-half-only machines at the
+  1 TiB session count. Validate the real populations after generation.
+  Distributed 200 GiB and 1 TiB query performance remains unmeasured here.
 
-Keep the existing one-hour profile for wide reads and payload processing.
-Pilot a separate profile with these starting values and calibrate them before
-settling on scale factors.
+## Milestones
 
-| Dimension | Existing 200 GiB SELECT profile | Proposed starting point |
-|---|---|---|
-| Customers | 16 | 1,000 or more, with several per bucket |
-| Machines | Up to 512 | 100,000 or more |
-| Event history | 1 hour | 7–30 days |
-| Skew | Weighted customer buckets and machine activity | Independently configurable tenant and machine skew |
-| Tables | 1 | 3–5, including inventory and enrichment history |
-| Scale | 200 GiB target | 200 GiB, 1 TiB and 10 TiB |
+Priorities indicate the order to tackle open work. **P0** covers the next
+benchmark cycle, **P1** extends the workload and **P2** covers recovery under
+controlled failures. Each milestone can publish a scoped result independently.
 
-## First extensions on the retained MAP snapshot
-
-The nine SQL examples below were checked against a 104-row SQLite fixture
-during review. The local Spark suite now implements these query families.
-Trino execution and distributed performance still need verification.
-
-The SQL below uses logical names. Bind `events` to the exact snapshot for each physical reference, resolve promoted fields through the schema, and bind typed literal parameters outside timing. The examples use named placeholders for readability. They are separate measurements, with parameter variants grouped under the same query ID. Freeze the parameter list once across layouts and engines. Reject unintended empty inputs and report actual cardinalities.
-
-### Q16 · What does one scan cost?
-
-Run these separately. The first is eligible for a metadata answer. The second requires numeric values and returns a single row. Use the actual plan, files opened and bytes read to classify each result. A fast count alone says little about scan bandwidth.
-
-```sql
-SELECT COUNT(*) AS events FROM events
-```
-
-```sql
-SELECT SUM(activity_id) AS activity_sum, SUM(severity_id) AS severity_sum
-FROM events
-```
-
-### Q17 · How much does knowing the customer help?
-
-Sample existing IDs deterministically, confirm each occurs once, and save the exact matching customer, event type and machine. Use Q15's projection, including its canonical MAP serialization. Repeat with the ID only as output to control for payload work.
-
-```sql
-SELECT eventid, attributes FROM events WHERE eventid = :id
-```
-
-```sql
-SELECT eventid, attributes FROM events
-WHERE eventid = :id AND cid = :customer AND eventtype = :kind AND sid = :machine
-```
-
-Both probes must return the same single record. Test intermediate variants adding customer, then event type, then machine. Report candidate files, actual opened files and scan bytes at each step. The extra predicates change several opportunities for pruning. The counters establish which ones the engine used. Add a separate batch lookup with small and large IN lists using a fixed hit rate.
-
-### Q18 · How much does the projection cost?
-
-Use Q07's exact customer and time boundaries. Run this narrow version, then expand to 20 fields, 200 fields, all scalar fields, and finally the full Q07 payload. Check row counts and a common event ID digest outside timing. The measured sink must consume all projected fields. Record result bytes, sink type and CPU alongside input bytes. Include a second, less active customer.
-
-```sql
-SELECT eventid, eventtime FROM events
-WHERE cid = :customer AND eventtime >= :start_ts AND eventtime < :end_ts
-```
-
-### Q19 · How quickly can someone open the latest 100 events?
-
-Q02 sorts grouped counts. Here the input to top-N is individual events. Compare narrow and wide output. Require a unique tie breaker and check the ordered list directly on this bounded result. Repeat with a continuation predicate on the last timestamp and ID to test page two.
-
-```sql
-SELECT eventtime, eventid, eventtype, severity_id FROM events
-WHERE cid = :customer
-ORDER BY eventtime DESC, eventid ASC
-LIMIT 100
-```
-
-### Q20 · How expensive are large sets of distinct values?
-
-Run one exact distinct at a time, then both. Confirm the per-customer distinct counts independently. Include input rows, distinct keys, peak memory, exchanges and spill. A tiny result avoids most sink work. For a second experiment group by a high-cardinality string such as file path and take a deterministic top 100. Verify the group count first.
-
-```sql
-SELECT cid, COUNT(DISTINCT eventid) AS unique_events,
-       COUNT(DISTINCT sid) AS unique_machines
-FROM events GROUP BY cid
-```
-
-### Q21 · Which machines see sustained high severity?
-
-This frame covers 100 **events**, including the current event. The outer aggregate consumes the window values and bounds the result size. Check early partial frames, timestamp ties, null severity, hot machines and maximum task time versus median. Add an elapsed-time frame as a separate experiment with explicit tie semantics.
-
-```sql
-WITH history AS (
-  SELECT cid, sid,
-         SUM(CASE WHEN severity_id >= 4 THEN 1 ELSE 0 END) OVER (
-           PARTITION BY cid, sid ORDER BY eventtime, eventid
-           ROWS BETWEEN 99 PRECEDING AND CURRENT ROW
-         ) AS recent_high
-  FROM events
-)
-SELECT cid, sid, MAX(recent_high) AS peak_high
-FROM history GROUP BY cid, sid
-```
-
-Choose the severity rule from the populated domain and exclude sentinel codes if the result is to be interpreted as a severity alert. For the benchmark the condition above is a numeric threshold.
-
-### Q22 · Can ordinary text processing stay efficient?
-
-Use file activity and select a real extension or path fragment from the input. Check selectivity, nulls and case conventions. Pin ASCII patterns with no wildcard characters in the literal fragment. Measure an anchored prefix, a contains pattern and an equivalent regex on identical strings where semantics agree.
-
-```sql
-SELECT LOWER(file__name) AS filename, COUNT(*) AS occurrences
-FROM events
-WHERE eventtype = 'file_activity' AND file__path LIKE :pattern
-GROUP BY LOWER(file__name)
-HAVING COUNT(*) >= 2
-ORDER BY occurrences DESC, filename ASC
-LIMIT 100
-```
-
-## Proposed queries beyond the current snapshot
-
-Q23–Q28 benefit from independent tables or an explicit version history.
-Q29 and Q30 can start on the existing data after defining tolerances and
-grouping semantics. Give each query its own fixture, result checks and saved
-parameters. Check the final execution plan to learn which optimizations ran.
-
-| ID | Query | What to check |
-|---|---|---|
-| Q23 | Join events to a small machine inventory | Broadcast choice, build size and one inventory match per known machine |
-| Q24 | Select events for an inventory group | Runtime filtering, dynamic partition pruning and agreement with an equivalent literal filter |
-| Q25 | Join events with a large enrichment table by event ID | Shuffle volume, hash or sort-merge strategy, memory and spill |
-| Q26 | Repeat a many-to-one join with hot keys | Adaptive skew handling, largest partition and slowest tasks |
-| Q27 | Left join inventory to events, including machines with no events | Outer join semantics, unmatched counts and null handling |
-| Q28 | Use `ROW_NUMBER()` to select the latest enrichment per event | Distributed sorting, deterministic version tie breakers and deduplication |
-| Q29 | Estimate distinct machines and the 95th percentile of event rates | Approximation error against exact results, memory and CPU |
-| Q30 | Roll up events by customer, class and time with `GROUPING SETS` | Subtotals against independent aggregates, grouping indicators and nulls |
-
-Q31–Q48 add multi-table and temporal joins, complex data, a full sort, set
-operations and a correlated scalar subquery. Q49–Q53 check
-[Parquet page skipping](local-analytics.md#parquet-page-indexes) in local Trino
-with a matched unsorted control and a wide MAP read. [Q54 and Q55](local-analytics.md#early-stopping-and-domain-watchlists)
-cover early stopping without ordering and large literal domain lists at fixed
-selectivity. [Q56](local-analytics.md#cte-reuse-and-materialization) compares
-two references to a shared aggregate with separate inline subqueries and
-a partition-wide window. The [window suite](local-analytics.md#window-functions)
-also covers row and time frames, sort sharing, rank ties and skew.
-[Q57, Q60 and Q61](local-analytics.md#boolean-predicates-and-set-operations)
-exercise null-aware Boolean rewrites, full outer joins and the distinct and
-duplicate-preserving forms of intersection and difference.
-Decimal and floating-point expressions and distributed behavior at scale
-remain open.
-
-## What needs a new fixture or adapter
-
-| Priority | Extension | Design and acceptance check |
-|---|---|---|
-| 1 | Time and tenant pruning | Create a separate multi-day profile with many customers per bucket, stable machine identities and disjoint event IDs. Allow events across hour boundaries. Run the same narrow summary over 10 minutes, one hour and a day, aligned and straddling a boundary. Include hot and typical tenants. Compare planned versus opened files, bytes and result counts. |
-| 1 | Multi-table filtering | Persist a machine inventory keyed by customer and machine. Filter by a tag found only in the inventory, then semi-join to events. Use rare and common tags, compare with the equivalent literal key filter and test a left join with unmatched machines. Record build size, distribution, runtime filters, rows entering the join and exchange bytes. |
-| 1 | Reads after changes | Replay the [CDC proposal](cdc-benchmark-proposal.md) on an isolated target. Track a cohort of inserted, updated, deleted and unchanged IDs. Check versions and payloads at specific snapshots and after maintenance. Include the same broad rollup at every checkpoint. Gate each reader on actual delete handling. |
-| 2 | Planning and metadata | Vary manifest count with the data files held fixed. Separately vary file count with rows fixed. Measure planning, time to first task, catalog calls, manifests read, splits and data bytes. Keep inventory queries separate from the user query. |
-| 2 | Skew, shuffle and spill | Materialize independent large event and enrichment tables joined on a unique event key. Separately create a skewed many-to-one join using an observed hot key. Verify multiplicity, build bytes and the actual join plan. Record task tails, busiest partition, peak memory and spill. A broadcast or a no-spill outcome is useful evidence. |
-| 2 | Nested data | Represent the same values in a scalar, MAP, typed struct and array of structs. Retrieve a single leaf, filter on an array element, then aggregate expanded values. Test null, empty, missing and malformed inputs explicitly. Compare leaf reads with full-object reads. |
-| 2 | Evolving data | Append across a field rename, an optional addition, a type widening and a partition-spec change. Read old and mixed files, plus historical snapshots. Assert field identity, old-row nulls and exact boundary counts. |
-| 3 | Analytics extensions | Try conditional rollups with GROUPING SETS, approximate distinct and p95, and UNION ALL followed by version-based deduplication. Use exact references and agreed error tolerances for approximate results. For ordered output verify order directly or include a computed ordinal. |
-
-Size the history fixture from **rows per machine and bytes per occupied partition**. Stretching a fixed 200 GiB across many hours and the same two 16-way bucket transforms can turn a pruning experiment into a small-file experiment. Publish the observed distribution, and keep a separate deliberate small-file case. Vary one factor at a time.
+| Order | Priority | Deliverable | Completion check |
+|---|---|---|---|
+| 1 | P0 | Rehearse revision 2 on [S](local-analytics.md#run-the-s-profile), then enable 200 GiB in a distributed analytics adapter. | A second reader reproduces the selected inputs, parameters and answers from a saved manifest. Capture planning, remote I/O and task measurements. |
+| 2 | P0 | [Compare three physical layouts](#the-first-publishable-comparison) on 200 GiB. | Publish validated results for identical logical rows, rewrite costs and the break-even point for a fixed read mix. |
+| 3 | P0 | Add Q64–Q67 and Q71 with [paired optimizer tests](#engine-scenarios). | Demonstrate the intended input distribution and record the actual plan choices, including cases with no improvement. |
+| 4 | P0 | Add [reads through deletes and evolution](#table-lifecycle) and an independent multi-day fixture. | Readers return the expected live rows, historical values and boundary counts across file generations. Report unsupported combinations explicitly. |
+| 5 | P1 | Add Q68–Q70, metadata and cache experiments, then scale representative cases to 1 TiB. | Record actual group sizes, planning costs, spill, cache state and the effect of greater activity per machine. |
+| 6 | P1–P2 | Measure [concurrency, scale-out and recovery](#concurrency-scale-out-and-recovery). | Publish throughput and latency distributions, snapshot visibility and recovery outcomes at matched resources. |
 
 ## The first publishable comparison
 
-1. **Freeze the input.** Use the existing [fixed session count option](../dataset-generator/src/main/java/dev/sparkbench/dataset/Generator.java) for future regenerable scale factors. Pin seed, calibration, generator version, target bytes and other generation settings too. Store logical fingerprints, physical file inventory, snapshot mapping, parameter values, rendered SQL and expected outputs. A physical byte target alone can admit different row counts. Use the same physical files for all readers in a given case.
-2. **Compare three layouts.** Produce small-file, bin-packed and sorted states from the same rows. If the original small files were retired, use a fresh isolated fixture for this comparison. Check row counts and all-column fingerprints outside timing, recording that these checks are probabilistic. Change the current [sorted-only check](../scripts/benchmarks/run-map-select.py) to allow an explicitly named, validated state. Keep snapshot pinning in every adapter.
-3. **Run a short panel.** Start with Q01, Q07, Q09/Q10, Q16, Q17 and Q21. Save first execution and at least five measured repeats as separate samples. Rotate query order by seeded round. Apply identical preflight and parameter preparation before each engine's measurements. Avoid cold-cache claims when metadata checks or calibration have already touched the table.
-4. **Report break-even.** With fixed resources, divide additional maintenance cost by average savings per query for a declared query mix. If sorting costs 600 more worker-seconds than bin-packing and saves 3 worker-seconds per query, it breaks even at 200 queries. If savings are zero or negative, report no break-even. For a cost comparison also include coordinator time, object requests and storage over the retention interval. These numbers illustrate the method.
-5. **Add a changing table.** Measure bulk load and append separately, then query at baseline, after a fixed update log and after compaction. Compare copy-on-write, merge-on-read with position deletes and merge-on-read with deletion vectors where supported. Compare the updated state with a clean rewrite of those same live rows to measure the read penalty. A comparison with the older baseline alone also includes data growth. Include reader-visible freshness and committed-snapshot correctness. Keep the existing local recovery smoke separate from distributed results.
-6. **Measure contention.** Run the same query mix with 1, 4 and 16 clients, then with one scheduled writer. Publish throughput, p50/p95 with sufficient observations, queue delay, errors, deadline misses and the snapshot observed. Include the offered arrival rate. Keep a separate scale-out test with a fixed input as node count changes. Match node counts and CPU limits across engines at each point.
+1. **Freeze the input.** Use the [200 GiB analytics profile](../config/workloads/ocsf-analytics-v1.properties).
+   The target measures compressed source MAP files before sorting. Budget
+   separately for derived tables, snapshots, shuffle and spill. Pin the seed,
+   generator revision, actual session count, schemas and per-table snapshot
+   IDs. Use a fixed session count for reproducible regeneration after sizing.
+2. **Prepare three states.** Start both rewrites from the same
+   `benchmark_input`. Keep the initial small files, bin-packed files and sorted
+   files separately addressable. Verify row counts and logical fingerprints.
+   Hold compression, partitioning and rewrite target size constant between
+   bin-packing and sorting. Extend the runner to select a validated state
+   explicitly. Current analytics timings use the sorted event snapshots.
+3. **Run a short panel first.** Use Q01, Q07, Q09/Q10, Q16, Q17 and Q21 on
+   MAP. These cover a rollup, wide reads, a selective count/payload pair,
+   metadata and numeric scans, point lookups and rolling windows. Freeze
+   literals and expected answers across states. Expand to the [25-query core](local-analytics.md#choose-a-suite)
+   after the panel passes. Run the same files on each engine within a state.
+4. **Separate maintenance and reads.** Time rewrite execution and commits
+   independently of preparation, startup, validation and baseline restoration.
+   Record the first query execution separately. The [S pilot](local-analytics.md#adaptive-repetitions-and-timing)
+   extends two samples to five when the initial median is below five seconds.
+   Compare planning time and the task span alongside the end-to-end median.
+   Aim for a fixed count of at least five measured samples per published case.
+   Save the seeded run order and disclose prior calibration and cache activity.
+5. **Calculate break-even.** Divide the extra worker-seconds spent sorting
+   over bin-packing by the weighted mean worker-seconds saved per read. An
+   extra 600 worker-seconds and a saving of 3 per read break even after
+   200 reads. With zero or negative savings there is no break-even for that
+   mix. Publish the weights and repeat using monetary cost when request,
+   storage and compute prices are available.
+
+For controlled engine comparisons, retain all required layouts when possible.
+Local S rotates NESTED, VARIANT and MIXED to save disk. Equal logical
+fingerprints can still hide different file boundaries. Disclose any rebuilds
+and keep comparisons of engine choice separate from comparisons of layout.
+
+## Proposed queries
+
+These eight IDs would bring the catalog to **71 queries** if all are adopted.
+Keep the existing IDs and core selection stable during evaluation. Use a
+variant of an existing query when the only change is a setting, literal or
+physical table state.
+
+| ID | Priority | Question and construction | What to verify |
+|---|---|---|---|
+| Q64 | P0 | What are the latest 10 events for each customer and machine? Use `ROW_NUMBER()` ordered by event time descending and event ID ascending. | Require exactly min(10, group size) winners. Include ties and groups far larger than 10. Compare rows entering the exchange and final sort with a full-ranking control. |
+| Q65 | P0 | Which destinations rank in each customer's top 10 by connection count, including ties? Aggregate by customer and destination, then filter `RANK() <= 10`. | Force ties at the cutoff. Check every tied winner and the rank gaps. Use destination only for final presentation so it cannot break the ties. |
+| Q66 | P0 | Can an inventory-only predicate prune customer buckets at runtime? Choose cohorts covering 1, 5, 25 and 50 of the 50 buckets. | Compare pruning off/on and an equivalent literal customer filter against the same snapshot. Match the customer set and result, then count planned and opened files, bytes and partitions. |
+| Q67 | P0 | Can a selective enrichment join avoid work on unsorted, unpartitioned MAP event IDs? Vary build-side cardinality and hit rate independently. | Compare runtime Bloom filtering off/on with an exact join. Inspect filter construction and application, probe rows and shuffle. Require identical matches and count false positives where observable. |
+| Q68 | P1 | How does exact aggregation scale with millions of distinct composite keys? Group file events by customer, machine and path, then consume all group counts. | Calibrate actual distinct keys and local reduction first. Compare partial and final rows, peak memory, spill and task tails. Verify group counts and total input multiplicity. |
+| Q69 | P1 | Which network contacts follow each lookup on the same customer and machine within a fixed interval? Join raw streams with a half-open time range and retain every matching pair. | Include zero, one and several matches plus both time boundaries. Check exact pairs on the fixture and measure candidate versus emitted pairs. Q14 pre-aggregates each identity. |
+| Q70 | P1 | How do nullable exclusion keys affect `NOT IN`, `NOT EXISTS` and anti joins? Use a nullable key projection with duplicates, nulls and an empty build side. | Validate each expression against an independent SQL three-valued logic fixture. Require equal results only for explicitly equivalent rewrites. Inspect null-aware plans. |
+| Q71 | P0 | Does an unhinted three-table join change order when the more selective dimension switches? Reuse Q31's inventory and enrichment joins, then reverse their relative selectivity. | Hold SQL and data fixed while varying statistics within each selectivity case. Compare chosen join order and intermediate rows against both forced orders. Check answers independently. |
+
+Q28 already exercises Top-1 over one or two versions per event. Q58 retains
+all ranked rows. Q64 and Q65 test early reduction and ties on larger groups.
+Q31 already uses an unhinted three-table join. Keep Q71 separate only if the
+selectivity reversal and statistics controls expose a distinct planning decision.
+
+**Why Q66 needs controlled bucket coverage.** On the original S snapshot,
+the Q24 inventory predicate matched 1,001,150 of 16,588,782 events (6%).
+Those matches spanned 39 of 50 buckets containing 13,334,857 events (80%).
+Q24 and Q33 already showed runtime pruning in their plans. For Q66, measure
+how much input the scan avoids. A selective join can still touch most buckets.
+
+## Engine scenarios
+
+Run paired cases against identical snapshots and verify answers before
+interpreting the timings. Record which optimization actually ran. A valid
+result with an unchanged plan is useful evidence.
+
+| Priority | Feature and queries | Controlled change | Evidence |
+|---|---|---|---|
+| P0 | Adaptive query execution (AQE) · Q25, Q26, Q31, Q59 | The analytics launchers currently disable AQE. Add off/on runs, including unhinted versions of Q25 and Q26 alongside their merge hints. | Save initial and final plans from the measured execution, join conversions, coalesced partitions, skew splits and task tails. Keep the skewed window as a separate case. |
+| P0 | Dynamic partition pruning · Q24, Q33, proposed Q66 | Sweep bucket coverage independently of matching rows where possible. Use the same keys in the literal control. | Runtime predicate, partitions eligible and skipped, file opens, splits and bytes. Separate partition pruning from later row filtering. |
+| P0 | Runtime Bloom filters · proposed Q67 | Compare a join-generated filter with filtering disabled. Existing Q17 storage diagnostics use Bloom filters written into Parquet files. | Build cost, filter size, probe rows before and after the filter, scan bytes and exchange volume. |
+| P0 | Cost-based optimization · Q31, proposed Q71 | Compare accurate, absent and stale statistics. Hold the AQE setting fixed, then repeat with AQE enabled. | Estimated versus observed cardinalities, initial and final join orders, build sizes and broadcast decisions. |
+| P0 | Memory pressure and spill · Q25, Q26, Q46, Q59 | Step down the memory budget with CPU, task slots, data and shuffle partitions held fixed. | Peak task memory, spill bytes, remote shuffle, longest versus median task, retries and failures. Record zero-spill runs too. |
+| P1 | Caching · Q07, Q10, Q35, Q49 | Repeat identical and partially overlapping reads. Vary data and metadata caches separately, then commit a change on an isolated copy. | Cache hits, requests, bytes and visibility of the new snapshot. Label a run cold only when the relevant cache state can be verified. |
+
+### Existing comparisons to strengthen
+
+- **Q17–Q22.** Add a batch ID lookup with controlled hits and misses, compare
+  typical and hot customers at fixed projection width, test Q19 continuation
+  pages, isolate the two Q20 distinct counts and compare equivalent prefix,
+  substring and regex searches on calibrated strings.
+- **Q25/Q32.** Compare two copies of the same flat projection with different
+  bucket keys to isolate alignment. The current pair also changes projection.
+- **Q28/Q34.** Preserve the [Comet table-name finding](analytics-observations.md#comparisons-worth-preserving).
+  If adopting neutral names for the history tables, apply the change across
+  engines in one versioned fixture and retain the original measurements.
+- **Q35–Q44 and Q49–Q53.** Extend nested-field and page-index diagnostics to
+  object storage. Include missing, empty, null and malformed inputs with
+  explicit expected behavior. Pair page skipping off/on or capture direct
+  counters. Stream ranges alone cannot establish values decoded.
+- **Q45 and Q56.** Add decimal and floating-point checks with explicit
+  precision and tolerance rules. For CTE reuse, distinguish scans, reused
+  exchanges and materialized bytes when the engine exposes them.
+
+## Table lifecycle
+
+Prepare isolated targets from a pinned baseline. Keep the original data and
+the expected live rows for every checkpoint. Vary one physical property at a
+time before combining changes.
+
+| Priority | Scenario | Design and acceptance check |
+|---|---|---|
+| P0 | Read through deletes · Q01, Q16, Q17, Q18, Q25, Q54 | Test 0%, 1%, 10% and 30% deleted rows, both concentrated in a few files and spread across files. Compare position deletes, equality deletes and deletion vectors where supported. Verify the physical artifacts and compare with a clean rewrite of the same live rows. |
+| P0 | Schema evolution · Q07, Q18, Q35, Q42 | Add an optional field, rename a field, widen a type and drop then re-add a name with a new field ID. Append between changes. Verify old-row nulls, field identity, values and projection across mixed files. |
+| P0 | Partition evolution · Q17, Q24, Q49 | Change the customer bucket count between appends. Query across both specs and each generation separately. Verify no missing or duplicate events and examine per-spec pruning against a single-spec control. |
+| P0 | Small files · Q01, Q16, Q17, Q19 | Compare 8, 64, 128 and 512 MiB file targets with logical rows, ordering and partitioning fixed. Report actual sizes, file opens, planning time, first-task delay and request counts. |
+| P0 | Multi-day pruning · Q01, Q07, Q18, Q19 | Compare 10-minute, one-hour and one-day predicates aligned with and crossing partition boundaries. Use hot and typical customers. Check exact boundary rows, selected partitions and bytes. |
+| P1 | Nested evolution · Q35–Q44 | Evolve struct leaves and arrays of structs across appends. Compare historical and mixed reads, missing children, nulls, empty arrays and the physical projection. |
+| P1 | Metadata planning · Q16, Q17, Q54 | Vary snapshot and manifest counts independently while keeping live data files fixed. Measure catalog requests, manifests read, planning time, splits and time to first task. |
+| P1 | Time travel and incremental reads | Pin snapshots before and after inserts, updates, deletes and maintenance. Check historical answers, change visibility and supported incremental semantics against the change log. |
+
+For delete tests, track known live, updated, deleted and untouched IDs.
+Keep ordinary Q17 hits separate from deliberate misses. Verify Q16 counts
+against live rows and check whether metadata-only answers remain valid.
+Compare copy-on-write and merge-on-read using the same [CDC change log](cdc-benchmark-proposal.md).
+Report write cost, read penalty, freshness and the effect of compaction
+separately. Keep the local recovery test as a correctness check.
+
+### Data profiles
+
+| Profile | Purpose and constraints |
+|---|---|
+| [Smoke](../config/workloads/ocsf-analytics-smoke.properties) | 640 sessions, 10,000 events, two customer buckets. Use the independent Python reference and small edge cases. |
+| [S](../config/workloads/ocsf-analytics-s.properties), [200 GiB](../config/workloads/ocsf-analytics-v1.properties), [1 TiB](../config/workloads/ocsf-analytics-1t.properties) | One dense hour, 14 event classes, 256 customers and up to 16,384 machines. Bucket by customer into 50 partitions and sort by `eventtype, cid, sid, eventtime`. Scaling bytes increases activity per machine. |
+| Proposed multi-day profile | Start with 7–30 days, stable machine identities and disjoint event IDs. Size by rows per machine and bytes per occupied partition. Choose the time transform and bucket count after measuring file sizes so time pruning stays separate from small-file overhead. |
+| Proposed growing-fleet profile | Pilot 1,000 or more customers and 100,000 or more machines with separately controlled customer and machine skew. Measure the effect of larger dimensions at fixed event volume before increasing bytes. |
+
+The original [15-query MAP deployment](select-benchmark-proposals.md) uses a
+different workload. Record the workload file, physical layout and generator
+revision alongside the size label. For every new input, check the
+[observed selectivities](local-analytics.md#checking-selectivity-after-generation)
+before using it for comparisons. Revisit 10 TiB after validating the 1 TiB
+workload and storage budget.
+
+## Concurrency, scale-out and recovery
+
+- **P1 · Concurrent clients.** Run the same mix with 1, 4 and 16 readers,
+  then add one scheduled writer. Publish offered load, queue delay,
+  throughput, p50/p95 with sufficient observations, errors, deadline misses
+  and the snapshot each reader observed.
+- **P1 · Scale-out.** Hold the input fixed and vary worker count. At each
+  point match node counts, vCPUs per node and executor CPU limits across
+  engines. Record physical cores, SMT, network bandwidth, storage, task
+  concurrency, heap and native memory separately.
+- **P2 · Recovery.** On an isolated test cluster, inject a repeatable executor
+  loss during a shuffle. Check recomputation, retries, elapsed recovery time,
+  output correctness and baseline restoration. Compare with a fault-free run.
 
 ## Public results
 
-| Comparison | Primary measures |
-|---|---|
-| Queries | Relative latency, CPU, files and bytes read |
-| Ingestion | Rows/s, GiB/s and commit latency |
-| Maintenance | Rewrite throughput, write amplification and cost |
-| Mutable tables | CDC latency, freshness and read degradation |
-| Concurrency | Queries/s, p95 latency and failure rate |
+- **Publish the comparison contract.** Save the suite revision, query and case,
+  SQL, calibrated literals, expected answers, snapshot and file inventory,
+  engine build, Spark and Iceberg versions, FileIO, compression, resource
+  allocation, concurrency and cache policy. Include native operator coverage
+  and fallback from the executed plan and runtime counters.
+- **Use consistent clocks.** Measure in-cluster statement submission through
+  complete output consumption, including planning. Report client wall time
+  separately. Keep preparation, controls, validation and restoration outside
+  the query timer. Disclose conversion and hashing costs. The [Q15 comparison](reports/q15-late-materialization-2026-12-08.md)
+  illustrates why reader and client timing boundaries matter.
+- **Validate by output.** Use independent small fixtures, distributed controls
+  and exact counts or ordered winners where appropriate. Preserve multiplicity,
+  null semantics, tolerances for estimates and membership checks for unordered
+  limits. Keep unsupported, incorrect, timed-out and failed cases visible.
+- **Score comparable work.** Publish raw anonymized samples, medians and
+  variability by query family. Give each family one weight so parameter sweeps
+  do not dominate. Keep separate results for reads, ingestion, maintenance,
+  mutable tables and concurrent workloads. Include throughput, CPU, files,
+  bytes, remote requests, shuffle, spill and cost when available.
+- **Make engines easy to add.** Supply a small portable fixture, a per-table
+  snapshot map, dialect-specific SQL where needed and expected results.
+  Verify the local multi-table Trino and Quanton runners against the small
+  fixture before extending them to distributed analytics.
 
-- **Use two clocks.** Define the primary engine interval from statement submission inside the cluster through result consumption, including planning. Also display end-to-end client time. Keep raw counters in their original units. The [Q15 report](reports/q15-late-materialization-2026-12-08.md) uses 13.92 s for Trino server time, while the [adapter](../scripts/benchmarks/trino-select.py) summarizes client time. Its two reported client times average 17.87 s. Relative to the 76.54 s Spark driver time, the choice gives 5.5× or 4.3×. These are different boundaries.
-- **Define validation by output.** The current order-independent SHA sums check the contents of unordered results probabilistically. A bounded top-N can be checked against an ordered list. Floating-point, decimal and sketch outputs need explicit contracts. The Trino fingerprint function has a restricted type list. Use independent tiny fixtures with expected answers so agreement with one engine is only one part of correctness.
-- **Separate sink cost.** Spark consumes JVM rows and Trino uses SQL hashing. Keep the sink in the measured interval and disclose it. Favor small, useful outputs for operator tests and retain full materialization as a dedicated workload. Keep executed plans and runtime evidence of native execution and fallback.
-- **Make the unit of comparison explicit.** Save one portable record per execution with suite version, case and parameters, data and layout identity, engine build, resources, cache policy, FileIO, compression, time boundaries, raw sample, verdict and plan reference. Use a public allowlist. Include unsupported, incorrect, timeout and failed cells. Rank only correct, complete runs within a comparable track. Show separate read, write, maintenance and mixed-load views.
-- **Make a new engine easy to add.** Supply a small public fixture, dialect-specific SQL where needed, a per-table snapshot map and expected outputs. The [current translation](../scripts/benchmarks/trino-select.py) assumes one table and snapshot. The [SQL tests](../scripts/tests/test-select-sql.py) require unique primary feature names. Allow multiple cases per feature and score each family once to avoid overweighting parameter sweeps.
-
-The [ClickBench SQL](https://raw.githubusercontent.com/ClickHouse/ClickBench/main/clickhouse/queries.sql) offers useful examples of small comparative probes, and [LST-Bench](https://github.com/microsoft/lst-bench) provides a model for coordinating sessions and phases. A short repeatable read panel across named Iceberg states would connect these ideas directly to this repository.
+The [ClickBench queries](https://raw.githubusercontent.com/ClickHouse/ClickBench/main/clickhouse/queries.sql)
+illustrate compact read probes. [LST-Bench](https://github.com/microsoft/lst-bench)
+provides a reference for coordinating sessions and phases.

@@ -1,0 +1,36 @@
+plugins { id 'application' }
+
+application { mainClass = 'dev.sparkbench.comparison.LocalComparison' }
+
+dependencies {
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.18.2'
+    compileOnly project(':benchmarks')
+    compileOnly "org.apache.spark:spark-sql_${scalaBinary}:${compileSparkVersion}"
+    compileOnly "org.apache.iceberg:iceberg-api:${icebergVersion}"
+    testImplementation project(':benchmarks')
+    testImplementation "org.apache.spark:spark-sql_${scalaBinary}:${compileSparkVersion}"
+    testRuntimeOnly "org.apache.iceberg:iceberg-api:${icebergVersion}"
+}
+
+tasks.named('jar') { archiveFileName = 'comparison.jar' }
+
+tasks.register('verifyComparison', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sparkbench.comparison.ComparisonTest'
+    workingDir = rootDir
+    enableAssertions = true
+}
+rootProject.tasks.named('verifyUnit') { dependsOn ':comparison:verifyComparison' }
+
+tasks.register('verifyDrain', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sparkbench.comparison.SparkDrainTest'
+    workingDir = rootDir
+    maxHeapSize = '1g'
+    enableAssertions = true
+    jvmArgs '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
+            '--add-opens=java.base/java.nio=ALL-UNNAMED'
+}
+rootProject.tasks.named('verifyIntegration') { dependsOn ':comparison:verifyDrain' }

@@ -1,6 +1,6 @@
 # Lake analytics query catalog
 
-**61 query IDs · 124 standard cases · 52 additional diagnostic cases**
+**63 query IDs · 129 standard cases · 52 additional diagnostic cases**
 
 Use this guide to choose a workload, understand its result and decide what
 evidence would support an optimization claim. Each entry explains the
@@ -22,11 +22,14 @@ Query IDs stay fixed when the filter, projection or storage layout changes.
 | [Limits and watchlists](#limits-and-watchlists) | [Q54](#q54-any-100-events-for-a-customer) · [Q55](#q55-large-domain-watchlists) |
 | [Common table expressions](#common-table-expressions) | [Q56](#q56-cte-reuse-and-materialization) |
 | [Predicates, windows and reconciliation](#predicates-windows-and-reconciliation) | [Q57](#q57-overlapping-predicates-and-nulls) · [Q58](#q58-sharing-window-sorts) · [Q59](#q59-running-traffic-totals-under-skew) · [Q60](#q60-full-outer-machine-reconciliation) · [Q61](#q61-intersection-and-difference) |
+| [Large SQL and many-branch unions](#large-sql-and-many-branch-unions) | [Q62](#q62-expanded-risk-policies) · [Q63](#q63-many-branch-union-all) |
 
 ## Choose a comparison
 
 | Question | Run together | What to hold constant |
 |---|---|---|
+| What does expanding a rule cost? | [Q62](#q62-expanded-risk-policies) compact and expanded | Keep both joins, machine population, thresholds and all output columns fixed. Compare with [Q55](#q55-large-domain-watchlists) for large literal lists. |
+| How much work do repeated branches add? | [Q63](#q63-many-branch-union-all) with 1, 8 and 32 branches | Keep the same customer and event class pairs. Compare planning, scan counts, bytes and task counts. |
 | Does naming a shared aggregate save work? | [Q56](#q56-cte-reuse-and-materialization) `base`, `subqueries` and `window` | Keep the result fixed. Use `filtered` separately to test predicate pushdown. |
 | Can several functions share a sort? | [Q58](#q58-sharing-window-sorts) `base` and `reverse` | Keep the same network events and the same two neighbors. Reverse both ordering keys to preserve ties. |
 | Which machines appeared in both halves of the hour? | [Q60](#q60-full-outer-machine-reconciliation) and [Q61](#q61-intersection-and-difference) | Match the intersection to rows with both counts present and the difference to first-half-only rows. |
@@ -54,11 +57,10 @@ identifies the closest comparison and explains when their results can differ.
 
 Check the returned values first. Then use the physical plan to identify the
 strategy and runtime counters to measure the work. For example, a scan
-filter alone cannot establish that the reader skipped data. The local
-comparison tables use the same pinned fixture. They show observed costs
-for each query, including any differences in filters, group keys and outputs.
+filter alone cannot establish that the reader skipped data. The examples use two generations of the small fixture. Compare measurements
+only when the input revision, vectorization setting and timing policy match.
 
-**Where the examples come from.** Q04, Q11, Q14, Q17, Q22, Q31, Q60 and Q61
+**Where the examples come from.** Q04, Q11, Q14, Q17, Q22, Q31 and Q60–Q63
 use the [revised 10,000-event fixture](analytics-observations.md) with vectorized
 Iceberg reads enabled. The direct Parquet controls and other examples describe
 the original 14 December 2026
@@ -82,10 +84,10 @@ values and plans when data volume, layout or engine changes.
 ### Running and comparing cases
 
 - **Suites.** Every ID belongs to `full`. Each entry lists the other [named suites](local-analytics.md#choose-a-suite) that select it. `core` contains 25 IDs and 53 standard cases. Adding `page-index` gives 30 IDs and 58 cases. Only the corresponding diagnostic suite activates its extra variants.
-- **SQL.** Expand a query to see its Spark template from [Q01–Q15](../sql/select/queries.json) or [Q16–Q61](../sql/select/analytics-v1.json). Braces mark substitutions. The launcher supplies pinned table references, fields, expressions and quoted literals. Use the rendered `Qxx-layout-case.sql` files for a particular run.
+- **SQL.** Expand a query to see its Spark template from [Q01–Q15](../sql/select/queries.json) or [Q16–Q63](../sql/select/analytics-v1.json). Braces mark substitutions. The launcher supplies pinned table references, fields, expressions and quoted literals. Use the rendered `Qxx-layout-case.sql` files for a particular run.
 - **Input.** The [ten tables](../sql/schema/analytics-v1.sql) cover one hour of synthetic OCSF events. Event tables use customer buckets and sort by `eventtype, cid, sid, eventtime`. The local fixture has two buckets. The larger profiles use 50. The default customer owns the busiest machine. The common time window covers the first ten minutes, excluding the end.
 - **Correctness.** Start with `status.json` and `query-validation.json`. Compare fingerprints only when the projected values are identical. Ordered queries have an additional order check. Q29 uses explicit error tolerances. Q54 checks each returned row because different subsets can be valid. An aggregate can emit one output row even when zero input rows matched.
-- **Performance.** Use `diagnostics.csv` for per-execution metrics, `diagnostics.json` for read schemas and `*.plan.txt` for physical operators. Timings include consuming and hashing all results. Task input, local stream bytes and engine-specific counters have different scopes. Optional `--trace-reads` records byte ranges. Page contact cannot establish which individual values were decoded.
+- **Performance.** Use [case medians](local-analytics.md#adaptive-repetitions-and-timing) for comparisons, `diagnostics.csv` for per-execution metrics, `diagnostics.json` for read schemas and `*.plan.txt` for physical operators. Timings include consuming and hashing all results. Task input, local stream bytes and engine-specific counters have different scopes. Optional `--trace-reads` records byte ranges. Page contact cannot establish which individual values were decoded.
 
 [Controlled comparisons](#controlled-comparisons) · [Run the queries](#run-the-queries) · [Measurement guide](reader-diagnostics.md)
 
@@ -1933,6 +1935,10 @@ GROUP BY cid;
 
 `distributed` · 1 standard case
 
+The [timing runner](local-comparison.md#result-consumption-and-timing)
+checks executed ordering evidence. Earlier Trino measurements with an outer
+fingerprint aggregate lost the sort and are invalid for Q46.
+
 Return event time, ID, customer and machine for every event, ordered by time and then ID.
 
 **Purpose** — Model a chronological export across all customers and measure the cost of producing the complete ordered result.
@@ -2289,7 +2295,7 @@ LIMIT 100;
 
 ### Q55 Large domain watchlists
 
-`full` · 6 standard cases
+`planning` · 6 standard cases
 
 Find HTTP event IDs whose domain appears in a literal `IN` list. Run 10, 1,000 and 10,000 distinct domains against both MAP and the typed NESTED domain.
 
@@ -2701,6 +2707,161 @@ SELECT cid, sid FROM {table} WHERE eventtime >= TIMESTAMP {start} + INTERVAL 30 
 
 </details>
 
+## Large SQL and many-branch unions
+
+### Q62 Expanded risk policies
+
+`planning` · `distributed` · 2 standard cases
+
+For each department, count machines with network activity and report how
+many reach each of 28 score thresholds. A qualifying critical machine counts
+twice in the threshold columns. The machine count is unweighted.
+
+**Purpose** — Measure the cost of a report generator expanding arithmetic
+rules into a large SQL expression tree. Both statements read the same data
+and return the same wide report.
+
+**Optimization under test** — Compare analysis, Boolean simplification,
+reuse of repeated expressions, code generation and serialization of the plan.
+
+**Efficient plan** — Aggregate network and HTTP events by customer and machine
+before joining the two results to inventory. Compute all threshold totals
+together. A machine without HTTP activity contributes zero HTTP errors.
+
+**Why this query** — [Q55](#q55-large-domain-watchlists) grows a list of
+literals inside one predicate. Q62 generates 224 conjunctions across 28
+conditional aggregates, including repeated comparisons and nested `CASE`
+expressions. [Q63](#q63-many-branch-union-all) increases the number of
+branches independently.
+
+**What are we looking for?**
+
+- **How much extra work happens before tasks run?** Compare `sqlBytes`,
+  `sqlCreationSeconds`, `planningSeconds` and the task span. SQL creation
+  overlaps planning. Review the [timing definitions](local-analytics.md#adaptive-repetitions-and-timing).
+- **Does the expression tree grow during execution?** Check task binary
+  warnings, compiler errors, fallback operators and executor CPU. Look for
+  similar scan counts and input bytes in both cases.
+- **Does every threshold agree?** Add 8 to the inventory score for a critical
+  machine, 6 when outbound bytes exceed inbound bytes and 4 for at least one
+  HTTP response with status 400 or above. At each threshold from 20 through
+  101 in steps of three, include scores equal to the threshold. Compare the
+  full report with the Python calculation locally and the compact query on
+  the pre-sort MAP snapshot at scale.
+
+**Local example** — The compact and expanded statements were 12,031 and
+52,401 bytes respectively. Both returned 12 department rows. The
+[local guide](local-analytics.md#large-sql-and-many-branch-unions) records
+the Comet memory observation that informed the choice of 28 thresholds.
+
+<details>
+<summary>SQL template and policy expansion</summary>
+
+```sql
+WITH traffic AS (
+  SELECT cid, sid, sum(traffic__bytes_in) bytes_in, sum(traffic__bytes_out) bytes_out
+  FROM {table} WHERE eventtype = 'network_activity' GROUP BY cid, sid
+), web AS (
+  SELECT cid, sid, sum(CASE WHEN http_response__code >= 400 THEN 1 ELSE 0 END) errors
+  FROM {table} WHERE eventtype = 'http_activity' GROUP BY cid, sid
+), machine_signals AS (
+  SELECT i.department, i.risk_score AS inventory_risk_score,
+         i.is_critical AS is_critical_asset, t.bytes_in AS inbound_network_bytes,
+         t.bytes_out AS outbound_network_bytes, coalesce(w.errors, 0) AS http_error_count
+  FROM traffic t JOIN {inventory} i ON t.cid = i.cid AND t.sid = i.sid
+  LEFT JOIN web w ON t.cid = w.cid AND t.sid = w.sid
+)
+SELECT department, count(*) machines, {policy_columns}
+FROM machine_signals GROUP BY department
+```
+
+For each threshold the [renderer](../scripts/benchmarks/analytics_planning.py)
+generates a weighted sum. For example, the compact first column is
+
+```sql
+SUM(CASE WHEN inventory_risk_score
+         + CASE WHEN is_critical_asset THEN 8 ELSE 0 END
+         + CASE WHEN outbound_network_bytes > inbound_network_bytes THEN 6 ELSE 0 END
+         + CASE WHEN http_error_count > 0 THEN 4 ELSE 0 END >= 20
+    THEN CASE WHEN is_critical_asset THEN 2 ELSE 1 END ELSE 0 END) AS risk_20
+```
+
+The expanded predicate joins all eight combinations of the three flags with
+`OR`. For a critical machine with outbound traffic greater than inbound and
+at least one HTTP error, the first threshold requires an inventory score of
+at least 2. Open `Q62-map-expanded.sql` in the run directory for every clause.
+
+</details>
+
+### Q63 Many-branch UNION ALL
+
+`planning` · `distributed` · 3 standard cases
+
+Report event count and total severity for each of eight customers and four
+event classes. The three statements partition the same 32 groups differently.
+
+| Case | Work per branch | Expected rows |
+|---|---|---:|
+| `branches-1` | All customers and all classes | 32 |
+| `branches-8` | One customer and all classes | 32 |
+| `branches-32` | One customer and one class | 32 |
+
+**Purpose** — Measure how planning, task scheduling and file access scale
+when a report generator issues many small queries in a single statement.
+
+**Optimization under test** — An engine can prune each branch by customer
+bucket and event class, share scans, or combine compatible aggregates.
+
+**Efficient plan** — Check for filters near the scans, partial aggregation
+and parallel branches. The inputs are disjoint, so concatenation needs no
+global deduplication.
+
+**Why this query** — [Q47](#q47-deduplicate-overlapping-event-sets) removes
+duplicates. [Q57](#q57-overlapping-predicates-and-nulls) splits a nullable
+predicate in two. Q63 increases branch count while holding the selected rows,
+group keys, output and snapshot fixed.
+
+**What are we looking for?**
+
+- **Does time grow before the first task?** Compare planning time, other
+  overhead and task span separately. Check task counts and shuffle exchanges.
+- **Do the branches read the same files repeatedly?** Compare `branchCount`,
+  `unionNodes`, `totalScans` and input bytes. A single physical union can
+  have 32 children. Local tracing can separate repeated from unique bytes.
+- **Is the report complete?** Require all 32 keys with the exact counts and
+  severity sums. Local validation groups events in Python. Scale runs use
+  the one-branch query over the pre-sort MAP snapshot as their control.
+
+**Local example** — On the revised fixture, the two multi-branch cases each
+used one physical union operator. Spark reported more task input as the
+branches split, even though all three results matched.
+
+| Branches | Scans | Task attempts | Spark task input bytes | Output groups |
+|---:|---:|---:|---:|---:|
+| 1 | 1 | 2 | 505,934 | 32 |
+| 8 | 8 | 8 | 1,772,998 | 32 |
+| 32 | 32 | 32 | 4,443,592 | 32 |
+
+These are local Spark counters. Use file or request tracing to attribute
+the increase to particular files or remote reads.
+
+<details>
+<summary>SQL for each branch</summary>
+
+```sql
+SELECT cid, eventtype, count(*) events, sum(severity_id) severity_total
+FROM {table}
+WHERE cid IN ({customers}) AND eventtype IN ({event_types})
+GROUP BY cid, eventtype
+```
+
+The [renderer](../scripts/benchmarks/analytics_planning.py) joins the
+branches with `UNION ALL`. It chooses customers across the range of event
+volumes, including both extremes, and requires activity in every class.
+The classes are file, HTTP, network and process activity.
+
+</details>
+
 ## Reading the SQL templates
 
 | Placeholder | How the local runner fills it |
@@ -2714,6 +2875,8 @@ SELECT cid, sid FROM {table} WHERE eventtime >= TIMESTAMP {start} + INTERVAL 30 
 | `{late_predicate}`, `{zero_match_predicate}` | An observed activity/severity pair or an absent ID verified on the pinned data. |
 | `{domain}`, `{agent}`, `{url}`, `{categories}`, `{headers}` | A layout-specific column, path or JSON extraction for the same HTTP value. |
 | `{domain_list}` | The quoted domain literals for one Q55 size. Each layout uses the same lists. See [watchlist calibration](local-analytics.md#early-stopping-and-domain-watchlists). |
+| `{policy_columns}` | Q62 conditional aggregates, one per score threshold. |
+| `{customers}`, `{event_types}` | Q63 branch filters. The eight selected customers are saved as `union_customers` in `parameters.json`. |
 | `{machine}` | The busiest machine by event count across all classes. [Q56](local-analytics.md#cte-reuse-and-materialization) excludes it from the filtered mean only. |
 | `{page_cid}`, `{page_sid}`, `{page_sids}`, `{page_start}`, `{page_end}`, `{page_low}`, `{page_high}` | Customer, machine, machine list, time bounds and the equally selective ID interval from `page-index-selection.json`. |
 
@@ -2724,7 +2887,7 @@ placeholders. All four representations of Q35–Q44 share a template.
 
 ## Controlled comparisons
 
-These 52 cases supplement the 124 standard cases. They are generated from
+These 52 cases supplement the 129 standard cases. They are generated from
 [reader variants](../scripts/benchmarks/analytics_diagnostics.py) and
 [storage controls](../scripts/benchmarks/analytics_storage.py). All cases
 use a checked reference. Each repetition executes the selected cases again.
@@ -2770,7 +2933,7 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/catalog \
   --phase queries --suite full --suite selective-decoding --suite nested --suite storage
 ```
 
-The second command runs all 176 Spark cases once. Add `--trace-reads` for a
+The second command runs all 181 Spark cases once. Add `--trace-reads` for a
 separate diagnostic run. A single ID such as `--query-ids Q35` selects its
 standard cases only. Each invocation writes a fresh `run-*/` directory.
 See [local setup](local-analytics.md#run-locally) and the

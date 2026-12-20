@@ -18,8 +18,8 @@ Put real values (context, registry, bucket, identity) in a gitignored overlay un
 
 ```bash
 scripts/bench provision config/local/my-cluster.properties
-scripts/bench image config/local/my-cluster.properties config/engines/oss.properties      # and each engine
-scripts/bench generate config/local/my-cluster.properties
+scripts/bench image config/local/my-cluster.properties config/engines/oss.properties config/engines/comet.properties
+scripts/bench prepare config/local/my-cluster.properties
 scripts/bench run config/local/my-cluster.properties config/engines/oss.properties config/engines/comet.properties
 ```
 
@@ -31,8 +31,8 @@ catalog service. Table metadata and data files live under `catalog.warehouse` (`
 matching `storage.backend`). Only drivers call the catalog (table loads and a few commits per
 compaction), so it is not on the data path.
 
-External catalogs set `catalog.service=none` and `catalog.uri`; `catalog.property.*` adds REST
-client properties (`spark.sql.catalog.<name>.*`):
+External catalogs set `catalog.service=none`. The `catalog.property.*` settings
+become Spark catalog properties under `spark.sql.catalog.<name>.*`.
 
 The shared configuration sets Iceberg S3FileIO multipart upload parts to 128 MiB
 (`catalog.property.s3.multipart.part-size-bytes=134217728`). Override this property
@@ -40,7 +40,10 @@ in an experiment profile to compare upload part sizes.
 The Iceberg Apache HTTP client pool allows 200 connections per client
 (`catalog.property.http-client.apache.max-connections=200`).
 
-- **AWS Glue** (`eks-glue.properties`): `https://glue.<region>.amazonaws.com/iceberg`, warehouse =
+- **AWS Glue SDK** uses `eks-glue.properties` with `catalog.impl` set to
+  `org.apache.iceberg.aws.glue.GlueCatalog`. Set `catalog.property.glue.id`
+  to the catalog ID and `catalog.warehouse` to the S3 warehouse URI.
+- **AWS Glue REST** (`eks-glue-rest.properties`): `https://glue.<region>.amazonaws.com/iceberg`, warehouse =
   the Glue catalog (account) ID, Glue databases as namespaces, and
   `catalog.property.rest.sigv4-enabled=true` with `rest.signing-name=glue`. Requests are signed
   with the pod's AWS credentials, which need Glue catalog/database/table permissions plus S3 on
@@ -49,12 +52,15 @@ The Iceberg Apache HTTP client pool allows 200 connections per client
   OAuth client credential from that Secret as an environment variable and sets it on the catalog
   at startup, so it never appears in manifests, `job.properties`, or results.
 
-`image.registry` prefixes every `engine.image`; images build for `image.platform` (set it to the
-node architecture; Gluten needs `linux/amd64`) and pushed. GCS profiles add
-`iceberg-gcp-bundle` to the images. Outputs accumulate in object storage between runs. The
-Kubernetes overlays have not yet been run against real clusters, Glue's Iceberg REST endpoint is
-untested with the runner's snapshot tagging and restoration, and Comet's native Iceberg scan has
-only been exercised on S3.
+For images built by the runner, set `image.registry` to the target registry
+and `image.platform` to the worker architecture. Gluten requires `linux/amd64`.
+GCS profiles include `iceberg-gcp-bundle`. [Quanton](quanton.md) uses its
+vendor registry and operator. Old compaction snapshots can retain files in
+object storage after a reset.
+
+Verify tagging, restoration, storage identity and native execution on the
+chosen combination before a large run. The [GKE query runner](gke.md) uses a
+separate deployment and measurement workflow.
 
 ## Existing infrastructure
 

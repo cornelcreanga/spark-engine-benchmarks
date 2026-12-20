@@ -155,7 +155,7 @@ run "quanton_first_engine" {
   command = apply
   variables { enabled_engines = ["quanton"] }
   assert {
-    condition     = output.connection.quanton.enabled && output.connection.quanton.chart_version == "2.0.7" && !output.connection.quanton.ai_agent_enabled
+    condition     = output.connection.quanton.enabled && output.connection.quanton.chart_version == "2.0.9" && !output.connection.quanton.ai_agent_enabled
     error_message = "Quanton must be selectable with a pinned chart and optional AI agent disabled."
   }
   assert {

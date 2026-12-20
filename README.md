@@ -23,34 +23,39 @@ of exhaustive record-by-record equality. See [the dataset and validation
 contract](docs/dataset.md) for details. Validation runs outside the measured
 compaction interval and can be disabled for performance-focused runs.
 
-Today, the implemented workloads are **Iceberg sort and bin-pack compaction** with
-OSS Spark, Apache DataFusion Comet, Apache Gluten/Velox, and Quanton. The framework
-creates synthetic OCSF event data, retains an input snapshot, and runs each engine
-against the same input. Local [Minikube smoke tests](docs/minikube.md) check MAP/VARIANT conversion,
-SELECT correctness, and OSS Spark/Comet compatibility. Minikube timings are local
-diagnostics; performance reports come from dedicated benchmark environments.
+## Workloads
 
-The intended direction is to support additional engines and benchmark scenarios,
-including larger analytical query suites, controlled regex stress tests, change
-data capture (CDC) pipelines, and additional
-streaming scenarios. Broader workload and engine coverage remains planned; the
-[SELECT benchmark proposals](docs/select-benchmark-proposals.md) outline a first
-step. The [CDC proposal](docs/cdc-benchmark-proposal.md) designs minute-by-minute
-OCSF event enrichment, updates and deletes. New scenarios should define their own
-input, correctness checks, and
-measurement boundaries while reusing the framework's configuration, deployment,
-and reporting capabilities where appropriate.
+- **[Lake analytics](docs/local-analytics.md)** runs 63 queries in 129 standard
+  cases on OSS Spark and Comet locally. Four event layouts and six join inputs
+  share one hour of synthetic OCSF events. The [query catalog](docs/query-catalog.md)
+  explains the SQL, comparisons and evidence to collect.
+- **[Iceberg compaction](docs/dataset.md)** compares sort and bin-pack rewrites
+  on the same tagged input with OSS Spark, Comet, Gluten/Velox or Quanton.
+- **[Streaming CDC](docs/structured-streaming-cdc.md)** checks inserts, updates,
+  deletes and post-commit recovery in a bounded local Iceberg v3 stream.
+- **[Parquet writing](docs/hardwoodsinglewriter.md)** compares single-threaded
+  Hardwood and parquet-mr writers locally.
 
-The [local Structured Streaming CDC smoke](docs/structured-streaming-cdc.md)
-applies checkpointed OCSF inserts, updates and deletes to Iceberg v3 using
-merge-on-read deletion vectors, including a post-commit recovery test.
+Start with a small smoke test. Check the [runner and engine matrix](docs/README.md)
+before choosing a deployment. The [roadmap](docs/benchmark-roadmap.md) separates
+current workloads from proposed experiments.
 
-The standalone [hardwoodsinglewriter benchmark](docs/hardwoodsinglewriter.md)
-compares single-threaded Hardwood and parquet-mr generation from one OCSF MAP
-Parquet input. It runs locally without a cluster.
+## Query timing
 
-Start with a **small smoke test**. Engine profiles pin different Spark/Iceberg versions
-for compatibility; do not assume every profile is a version-matched comparison.
+Read the [benchmark requirements](benchmark-requirements.md) before adding an engine, running a comparison or interpreting results.
+
+Use Java for new benchmark drivers, clients and result consumers. Keep Python
+and PySpark out of the measured path. The [Minikube runner](docs/local-comparison.md)
+uses Java from planning through reporting on an existing analytics export.
+Run `scripts/benchmarks/local-comparison --help` for the CLI.
+
+Timed queries must produce their projected rows and preserve ordering and
+limits. Spark, Comet, Gluten/Velox and Quanton drain internal rows on executors. Trino uses
+`EXPLAIN ANALYZE` and counts rows entering the report operator. Keep result
+fingerprints and correctness checks outside the timer. These runs record
+verification as skipped. Compare only runs with the same timing contract.
+For failed queries, follow the diagnostic links in `summary.json`. If the
+driver stopped early, see [diagnosing failures](docs/local-comparison.md#diagnosing-failures).
 
 ## Start here
 
@@ -60,15 +65,16 @@ for compatibility; do not assume every profile is a version-matched comparison.
 | Understand the modules and configuration | [Architecture](docs/architecture.md) |
 | Create infrastructure in your own AWS account | [EKS guide](docs/eks.md) |
 | Run local Minikube smoke tests | [Minikube guide](docs/minikube.md) |
-| Run the GKE Standard MAP query benchmark | [GKE guide](docs/gke.md) |
+| Run GKE MAP queries or the OSS analytics S pilot | [GKE guide](docs/gke.md) |
 | Compare Trino SELECT queries on the same GKE input | [Trino guide](docs/trino.md) |
 | Use an existing Kubernetes cluster | [Kubernetes guide](docs/kubernetes.md) |
 | Choose an engine or build a custom image | [Engine guide](docs/engines.md) |
 | Configure Quanton and its separate operator | [Quanton guide](docs/quanton.md) |
 | Understand synthetic data and compaction | [Dataset and workload](docs/dataset.md) |
 | Find a query, its SQL, purpose and checks | [Query catalog](docs/query-catalog.md) |
-| Run the 61 queries across event layouts and join inputs | [Local lake analytics](docs/local-analytics.md) |
-| Review proposed read and regex benchmarks | [SELECT proposals](docs/select-benchmark-proposals.md) |
+| Run the analytics smoke or 50 GiB profile | [Local lake analytics](docs/local-analytics.md) |
+| Compare Spark, Comet, Gluten/Velox, Trino and Quanton locally without result checks | [Experimental Minikube timing runner](docs/local-comparison.md) |
+| Review the original 15 queries and proposed regex experiments | [SELECT proposals](docs/select-benchmark-proposals.md) |
 | Select lightweight metrics or optional profiling | [Monitoring](docs/monitoring.md) |
 | Read, compare and export results | [Results](docs/results.md) |
 | Run on EMR instead of Kubernetes | [EMR guide](docs/emr.md), [EMR implementation](emr/README.md) |
@@ -77,7 +83,8 @@ for compatibility; do not assume every profile is a version-matched comparison.
 
 ## Safe first commands
 
-Run from the repository root. Use Java 17 or 21 and Python 3.11+.
+Run from the repository root with Java 17 or 21. Existing data preparation,
+calibration, validation and repository checks still use Python 3.11+.
 The Gradle wrapper downloads its pinned distribution and public dependencies.
 
 ```bash
@@ -105,6 +112,7 @@ before provisioning or running. See [Getting started](docs/getting-started.md).
 core/                 Configuration loading, validation and common utilities
 dataset-generator/    Synthetic OCSF schema and deterministic event generation
 benchmarks/           Compaction, snapshot restoration, validation and task counters
+comparison/           Java SQL planner, drivers, monitoring and reports
 jobs/                 Shared entry point, tests, spark35/ and spark40/ assemblies
 runner/               Kubernetes orchestration, image building and collection
 hardwoodsinglewriter/ Standalone Java 21 Parquet writer comparison

@@ -31,7 +31,7 @@
   ],
   "quanton": {
     "enabled": true,
-    "chart_version": "2.0.7",
+    "chart_version": "2.0.9",
     "operator_namespace": "quanton-operator",
     "ai_agent_enabled": false
   },

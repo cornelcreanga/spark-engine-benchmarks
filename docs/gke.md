@@ -1,11 +1,13 @@
-# GKE Standard MAP query benchmark
+# GKE Standard query benchmarks
 
-This path runs **OSS Apache Spark on Kubernetes**, with a second image adding
-Apache DataFusion Comet. It does not use Dataproc or Google's managed Spark
-runtime. Spark 4.1.4 and Iceberg 1.12.0 are matched; Comet is 1.2.0.
+The runner uses Apache Spark 4.1.4 and Iceberg 1.12.0 on Kubernetes. Choose
+the workload before preparing data. The two paths use different tables and
+result manifests.
 
-The [Trino SELECT adapter](trino.md) reuses the saved Spark snapshot, query
-parameters and fingerprints on matched GKE nodes, with explicit cache disabling.
+| `--size` | SQL and input | Engines |
+|---|---|---|
+| `smoke` or `full` | Original 15 queries on one sorted MAP table | OSS Spark and Comet 1.2.0. The separate [Trino adapter](trino.md) reuses the saved Spark reference. |
+| [`analytics-s`](#analytics-s-pilot) | 63 queries, 129 standard cases on ten tables derived from a 50 GiB MAP source | OSS Spark only |
 
 ## Infrastructure and lifecycle
 
@@ -76,9 +78,10 @@ measurements; this avoids object-store listener backlogs.
 Submit Comet with `--phase queries --engine comet --reference PATH`, where PATH is
 that OSS run's local `results/` directory. Only its SQL, snapshot, key selection,
 status and output fingerprints are mounted as the reference. The adapter rejects
-concurrent active driver pods. Use `--size full --phase prepare --engine oss` to
-generate/sort the full input, then `--size full --phase queries` separately for
-OSS and Comet. Collect each run before submitting the next.
+concurrent active driver pods. On five C4 workers with 38 GiB executors,
+use `--size full --phase prepare --engine oss --executors 10` to prepare
+the full MAP input. Then pass `--size full --phase queries --executors 10`
+to each engine. Collect each run before submitting the next.
 
 ## Analytics S pilot
 
@@ -96,16 +99,24 @@ python3 scripts/benchmarks/gke-map-select.py watch --connection infrastructure/g
 # Replace PREPARE_RUN with the collected directory name.
 python3 scripts/benchmarks/gke-map-select.py submit --connection infrastructure/gke/local/connection.json \
   --size analytics-s --phase queries --engine oss --executors 5 \
-  --prepared build/gke-select/PREPARE_RUN/results/prepared.json --warmups 1 --repetitions 5
+  --prepared build/gke-select/PREPARE_RUN/results/prepared.json \
+  --warmups 1 --repetitions 2 --short-query-seconds 5 --short-repetitions 5
 python3 scripts/benchmarks/gke-map-select.py watch --connection infrastructure/gke/local/connection.json
 ```
 
 Use the original preparation manifest for subsequent query jobs. The runner
 checks the generator fingerprint, all snapshots, tags and schemas. It runs
-the 124 standard cases unless `--query-ids` restricts the selection. See
-[scale validation](local-analytics.md#run-the-s-profile). As in the local
-fixture, adaptive execution and Iceberg vectorization are disabled. The
-MAP-only settings below apply to `--size smoke` and `--size full`.
+the 129 standard cases unless `--query-ids` restricts the selection. See
+[scale validation](local-analytics.md#run-the-s-profile).
+
+For `analytics-s`, the example shows the defaults. After one warm-up, a case
+with an initial median below five seconds gets five measured runs in total.
+Use `--short-query-seconds 0` for fixed counts. Read `results/case-medians.csv`
+and the per-run [timing breakdown](local-analytics.md#adaptive-repetitions-and-timing)
+in `results/diagnostics.csv`. Refresh the runtime images when upgrading the
+runner so the driver includes the task timestamp counters. Spark SQL adaptive
+query execution and Iceberg vectorization remain disabled. The MAP-only
+settings below apply to `--size smoke` and `--size full`.
 
 ## Input and measurement contract
 
@@ -124,11 +135,22 @@ sorted files therefore require additional storage. Preparation checks metadata r
 counts and procedure failure counts; an extra full-table compaction validation
 scan is not performed.
 
-The shared resource budget is one driver (5 cores, 15 GiB heap + 3 GiB overhead)
-and 14 executors. Each executor requests/limits **5 Kubernetes CPUs** and advertises
-**6 Spark task slots**, matching the prior oversubscription experiment. OSS uses
-32 GiB heap + 6 GiB overhead; Comet uses 4 GiB heap + 30 GiB native off-heap + 4 GiB
-overhead. The smoke uses one executor, with the same per-pod allocations. Record
+The driver uses 5 cores, 15 GiB heap and 3 GiB overhead. The full runner
+defaults to 14 executors, which exceeds the five-node C4 allocation at 38 GiB
+per executor. Use ten on that cluster. Each executor requests and is limited
+to **5 Kubernetes CPUs** and advertises
+**6 Spark task slots**, matching the prior oversubscription experiment. Each
+Comet executor reserves 6 GiB for its JVM and 4 GiB for overhead. The remaining
+memory goes to the off-heap pool.
+
+| Executor budget | Engine | JVM heap | Off-heap pool | Overhead |
+|---|---|---:|---:|---:|
+| 38 GiB (default) | OSS | 32 GiB | 0 GiB | 6 GiB |
+| 38 GiB (default) | Comet | 6 GiB | 28 GiB | 4 GiB |
+| 36 GiB | OSS | 30 GiB | 0 GiB | 6 GiB |
+| 36 GiB | Comet | 6 GiB | 26 GiB | 4 GiB |
+
+The smoke uses one executor, with the same per-pod allocations. Record
 actual node allocatable resources and pod placement before interpreting results.
 
 All **15 SQL workloads** in [the registry](../sql/select/README.md) run MAP-only.
@@ -149,7 +171,7 @@ check and conservative file-bound overlap; see the
 [zero-match contract](../sql/select/README.md#zero-match-payload-materialization).
 The regex compatibility fixtures remain enabled. The suite now uses consecutive IDs; create a fresh OSS reference for comparisons.
 
-Each query gets **one warm-up and two measured repetitions**, with no explicit
+By default each MAP query gets **one warm-up and two measured repetitions**, with no explicit
 DataFrame cache. Repetition warms execution/JIT and available caches; GCS reads
 are not thereby guaranteed to become local cache hits. SQL/parameters are reused
 exactly for Comet, and repeated/cross-engine output hashes must match. These are
@@ -163,9 +185,8 @@ flags or fallback. No profiler, wall/thread sampling or detailed node collector
 is enabled.
 
 GKE reserves node memory: the observed 16-vCPU C4 node exposes about 112.7 GiB
-allocatable RAM, so three 38 GiB executors do not fit. `--executor-budget 36`
-selects OSS 30 GiB heap + 6 GiB overhead and Comet 4 GiB heap + 28 GiB off-heap +
-4 GiB overhead. Use that preset only when explicitly selected for the experiment.
+allocatable RAM, so three 38 GiB executors do not fit. Use `--executor-budget 36`
+only when explicitly selected for the experiment.
 Alternatively retain 38 GiB executors and change the node footprint.
 `--executors 10 --phase prepare` can generate input on five nodes with the
 38 GiB budget; preparation concurrency is independent of measured queries.
@@ -177,13 +198,6 @@ keeps Terraform deletion protection enabled by default. To stop compute, first
 review/apply a plan with `allow_cluster_deletion=true` using `--arm-teardown`, then
 review the targeted destroy plan and apply it with `--teardown`. Neither path
 permits deleting the retained GCS bucket, catalog disk or image repository.
-
-For the initial five-node comparison preserving the 38 GiB budget, pass
-`--executors 10` to **both** OSS and Comet query submissions, as well as preparation.
-The adapter rejects a 14-executor/38 GiB request on five C4 16-vCPU nodes before
-submitting pods. The separate 14-executor layout requires one of the explicit
-memory/node changes above. Preparation uses the same reusable input regardless
-of the later query allocation.
 
 Full preparation jobs reserve three Spark CPUs per task (two concurrent tasks
 per six-slot executor), after a six-task sort exhausted JVM heap with the wide

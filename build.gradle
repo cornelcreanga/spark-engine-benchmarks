@@ -134,17 +134,18 @@ tasks.named('verifyIntegration') { dependsOn ':jobs-spark40:verifyOcsfTable' }
 
 // Gluten publishes its Velox bundle only as an Apache release tarball (linux/amd64), not to Maven.
 ext {
-    glutenVersion = '1.7.0'
+    glutenVersions = ['3.5': '1.7.0', '4.0': '1.7.0', '4.1': '1.8.0']
     glutenSha512 = [
         '3.5': 'b48cb4dbb594301c83a91d46e03ae21eaeacb25d591e1c87d7d7446f0e727a721023a197815863bc9408734fbc29421bc83e16294c9924eccc4d097f9d7d01ab',
         '4.0': '81e692a7d2a136cdf7ade33a6c54385239eb45c8c4fe75b3667bca223cb075bfad0aec98a345509ec5fb3846e012dc974316bbd1c931c033605606ff4cf3c563',
+        '4.1': '7f484983b8888c5623046ef8026355b418cf4303720d921ba52134cba6be59455c9b9a4a54649c29e0e39438cd484a2156e764bca2b383292c36dd91c63485a7',
     ]
     // dlcdn serves only current releases; the archive keeps every release.
     glutenMirrors = (findProperty('glutenMirror') ? [findProperty('glutenMirror')] : []) +
             ['https://dlcdn.apache.org/gluten/', 'https://archive.apache.org/dist/gluten/']
 }
 
-['3.5', '4.0'].each { line ->
+glutenVersions.each { line, glutenVersion ->
     tasks.register("glutenJars${line.replace('.', '')}") {
         description = "Downloads the checksum-verified Gluten ${glutenVersion} Velox bundle for Spark ${line}."
         def name = "apache-gluten-${glutenVersion}-bin-spark-${line}"

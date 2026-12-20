@@ -1,6 +1,10 @@
 # Minikube smoke testing
 
-For Q01–Q61 and the four-layout fixture, use the separate
+For Q01–Q63 on OSS Spark, Comet, Gluten/Velox, Trino and Quanton, use the
+[Minikube timing runner](local-comparison.md) on a dedicated
+profile. The original 15-query prototype below uses its own profile.
+
+For Q01–Q63 with result checks and the four-layout fixture, use the separate
 [local analytics launcher](local-analytics.md). It runs Spark directly in Docker
 and leaves this Minikube warehouse untouched.
 
@@ -15,11 +19,8 @@ or Spark operator. Iceberg's Hadoop catalog and data use the same `/data` hostPa
 on the single Minikube node. This is a local prototype, not a shared production
 catalog or a cloud storage performance comparison.
 
-Spark 4.3.0 was requested initially, but Iceberg 1.12.0 has no published Spark 4.3
-runtime. The experiment therefore uses the approved Spark 4.1 line. The existing
-Spark 4 application JAR is compiled against 4.0 APIs and run on 4.1; the container
-provides the matching Iceberg 4.1 runtime. Existing default engine profiles stay
-unchanged.
+The Spark 4 application JAR is compiled against 4.0 APIs. The container
+supplies the matching Spark 4.1 and Iceberg runtime.
 
 ## Resources and storage
 
@@ -29,7 +30,7 @@ unchanged.
   limits enforce the actual benchmark budget. Inspect Docker/cgroups if a node-wide
   cap is required.
 - Driver: 2 cores, 4 GiB JVM heap, 1 GiB container overhead.
-- Executor: one, 5 cores, 15 GiB JVM heap, 3 GiB overhead; five task slots.
+- OSS executor: one, 5 cores, 15 GiB JVM heap, 3 GiB overhead and five task slots.
 - Namespace: `sparkbench`; local shuffle and warehouse storage; ZSTD compression.
 - Smoke target: **128 MiB**, selected with `--target-bytes 134217728`. The retained
   prototype profile still describes a 10 GiB MAP input; always pass the smoke-size
@@ -158,7 +159,7 @@ in selectivity, so this is not an isolated shredding speedup measurement.
 
 The **15 workloads** in [the registry](../sql/select/README.md) cover aggregation,
 top-N, exact distinct counts, join, window, combined attribute lookup, wide filtered
-read, regex, selective filter/count late attribute materialization, and a rare PowerShell regex hunt. The registry
+read, regex, selective filtering with and without payloads, a rare PowerShell regex hunt, anti-join, attribute expansion, three-way correlation and an absent-ID probe. The registry
 includes a brief query description and feature description for each workload.
 Q09/Q10 share a calibrated non-partition predicate; the latter consumes the entire
 MAP/VARIANT payload for surviving rows. Selectivity calibration runs outside timing.

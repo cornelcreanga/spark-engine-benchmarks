@@ -9,6 +9,7 @@ compaction procedure. Both Kubernetes and EMR runners share the configuration mo
 | `core` | Config composition/validation, CLI selections, JSON/SQL, result emission |
 | `dataset-generator` | OCSF schema, deterministic sessions, physical-size calibration |
 | `benchmarks` | Rewrite procedure, baseline restoration, validators and task counters |
+| `comparison` | Java plan, lifecycle, timing adapters and reports for the Minikube SELECT comparison |
 | `jobs/src/` | Shared Spark driver entry point and local integration tests |
 | `jobs/spark35/` (`:jobs-spark35`) | Spark 3.5 / Scala 2.12 assembly definition |
 | `jobs/spark40/` (`:jobs-spark40`) | Spark 4 / Scala 2.13 assembly definition |
@@ -118,9 +119,12 @@ uses `QueryMetrics` for lightweight counters and distributed result consumption;
 SQL definitions live under `sql/select/`. Retained sorted snapshots are SELECT
 inputs rather than being restored to small files before every query.
 
-`scripts/benchmarks/local-analytics.py` runs the [61-query analytics suite](local-analytics.md)
-in Docker. It builds ten Iceberg tables, validates the four event layouts and
-checks query results against a bounded Python reference. For Q49–Q53,
+`scripts/benchmarks/local-analytics.py` runs the [63-query analytics suite](local-analytics.md)
+on Spark or Comet in Docker. The default 10,000-event fixture retains ten
+Iceberg tables and uses a bounded Python reference. Size S targets 50 GiB of
+MAP input, retains MAP and six join tables, and builds the three alternate
+event layouts one at a time. It checks results against distributed SQL controls.
+For Q49–Q53,
 `analytics_pages.py` inspects the Parquet indexes on the sorted MAP snapshot.
 The optional [Trino comparison](local-analytics.md#parquet-page-indexes) in
 `trino_pages.py` serves just that snapshot's table metadata over isolated
@@ -129,6 +133,18 @@ The [reader diagnostics](reader-diagnostics.md) use the same local launcher.
 Only `--trace-reads` installs the Hadoop `LocalReadTrace` file system for that
 Spark process. Its ranges cover local Parquet streams in a single JVM.
 
+The [local comparison](local-comparison.md) reads calibrated
+parameters exported by the analytics launcher. It renders SQL for the retained
+snapshots and uses the same sampling policy for Spark, Comet, Gluten/Velox, Quanton and
+Trino. Preparation runs in Docker. All measurements use one dedicated
+Minikube node and the same read-only warehouse mount. Kubeflow manages
+the Spark jobs, with the Quanton operator creating its Spark child.
+The Java Spark drivers return partition counts from the executed query.
+Trino runs a coordinator, one worker and a separate Java client pod that serves
+the read-only REST catalog. The client uses the input position count of the
+Trino `ExplainAnalyzeOperator`. The host runs the Java planner, sampler and
+report writer. This path skips result verification.
+
 ## Standalone Parquet writer benchmark
 
 `hardwoodsinglewriter/` is an optional Java 21 application, separate from the Spark
@@ -136,15 +152,20 @@ assemblies. Its [local CLI](hardwoodsinglewriter.md) generates a single OCSF MAP
 Parquet input and compares native Hardwood / parquet-mr writers with a common
 batched input reader. It uses generator row/schema classes without a Spark session.
 
-## GKE MAP-only queries
+## GKE queries
 
-The [GKE query adapter](gke.md) reuses the SQL registry and JVM task counters,
-with a separate MAP-only runner and Terraform-managed single-zone GKE stack.
-It uses matched Spark/Iceberg images, a retained REST catalog disk and GCS data;
-the Minikube adapter remains a smoke-only deployment.
+The [GKE query adapter](gke.md) uses a single-zone GKE stack with a retained
+REST catalog disk and GCS data. It has two independent workloads.
+
+- `--size smoke` and `--size full` run Q01–Q15 on MAP with matching Spark
+  and Iceberg versions for OSS and Comet.
+- [`--size analytics-s`](gke.md#analytics-s-pilot) runs the full analytics
+  registry on OSS Spark only. It retains all ten tables and uses distributed
+  controls. The local and GKE analytics runners share SQL rendering and
+  [adaptive repetition and timing](local-analytics.md#adaptive-repetitions-and-timing).
 
 The separate [Trino SELECT adapter](trino.md) renders/deploys Trino coordinator and
-workers on existing GKE nodes. It consumes the Spark suite's saved SQL parameters,
+workers on existing GKE nodes. It consumes the 15-query MAP suite's saved SQL parameters,
 snapshot and expected fingerprints, with explicit dialect translation and a
 distributed SQL result sink. `config/engines/trino.json` pins the runtime and
 cache policy; it is not a Spark runtime profile for the Java runner. Its pod

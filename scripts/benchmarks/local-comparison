@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tasks=(:comparison:installDist)
+if [[ ${1:-} == run ]]; then
+    tasks+=(:jobs-spark40:jar)
+    for ((i=2; i<$#; i+=2)); do
+        value=$((i+1))
+        if [[ ${!i} == --engine && ${!value} == gluten ]]; then
+            tasks+=(:glutenJars41)
+        fi
+    done
+fi
+./gradlew -q "${tasks[@]}"
+exec comparison/build/install/comparison/bin/comparison "$@"

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from analytics_queries import Queries
+from analytics_timing import add_sampling_options, sampling_policy
 from analytics_tables import Tables
 
 HERE = Path(__file__).resolve().parent
@@ -24,6 +25,7 @@ class Analytics(Tables, Queries, runner.MapExperiment):
         self.lib.jobs.OcsfVariant.register(self.spark._jsparkSession)
         self.prepared = self.root / 'prepared.json'
         self.manifest.update(phase=args.phase, mode='distributed analytics', compression='zstd',
+                             sampling=args.sampling, cache='No explicit DataFrame cache',
                              fileIO='GCSFileIO', validation='Pinned inputs and distributed fingerprints')
         self.save('manifest.json', self.manifest)
 
@@ -48,9 +50,12 @@ def main():
     parser.add_argument('--engine', choices=['oss'], required=True)
     parser.add_argument('--query-ids', default='')
     parser.add_argument('--warmups', type=int, choices=[0, 1], default=1)
-    parser.add_argument('--repetitions', type=int, choices=range(1, 11), default=5)
+    parser.add_argument('--repetitions', type=int, choices=range(1, 11), default=2)
+    add_sampling_options(parser)
     parser.set_defaults(trace_reads=False, reference_run=None)
-    experiment = Analytics(parser.parse_args())
+    args = parser.parse_args()
+    args.sampling = sampling_policy(args, True)
+    experiment = Analytics(args)
     try:
         experiment.run()
         experiment.save('status.json', dict(status='success'))

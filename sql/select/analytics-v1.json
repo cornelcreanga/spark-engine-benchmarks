@@ -472,5 +472,22 @@
       "except": "SELECT cid,sid FROM {table} WHERE eventtime<TIMESTAMP {start}+INTERVAL 30 MINUTES EXCEPT SELECT cid,sid FROM {table} WHERE eventtime>=TIMESTAMP {start}+INTERVAL 30 MINUTES",
       "except-all": "SELECT cid,sid FROM {table} WHERE eventtime<TIMESTAMP {start}+INTERVAL 30 MINUTES EXCEPT ALL SELECT cid,sid FROM {table} WHERE eventtime>=TIMESTAMP {start}+INTERVAL 30 MINUTES"
     }
+  },
+  {
+    "id": "Q62",
+    "name": "expanded-risk-policies",
+    "description": "Count network-active machines by department at 28 risk thresholds, giving critical machines double weight.",
+    "feature": "expanded-risk-policies",
+    "featureDescription": "Compare an additive risk score with 224 explicit Boolean combinations inside nested conditional aggregates.",
+    "sql": "WITH traffic AS (SELECT cid,sid,sum(traffic__bytes_in) bytes_in,sum(traffic__bytes_out) bytes_out FROM {table} WHERE eventtype='network_activity' GROUP BY cid,sid),\nweb AS (SELECT cid,sid,sum(CASE WHEN http_response__code>=400 THEN 1 ELSE 0 END) errors FROM {table} WHERE eventtype='http_activity' GROUP BY cid,sid),\nmachine_signals AS (SELECT i.department,i.risk_score AS inventory_risk_score,i.is_critical AS is_critical_asset,t.bytes_in AS inbound_network_bytes,t.bytes_out AS outbound_network_bytes,coalesce(w.errors,0) AS http_error_count FROM traffic t JOIN {inventory} i ON t.cid=i.cid AND t.sid=i.sid LEFT JOIN web w ON t.cid=w.cid AND t.sid=w.sid)\nSELECT department,count(*) machines,\n{policy_columns}\nFROM machine_signals GROUP BY department"
+  },
+  {
+    "id": "Q63",
+    "name": "many-branch-union",
+    "description": "Report event counts and severity totals for four event classes across eight customers.",
+    "feature": "many-branch-union",
+    "featureDescription": "Compare one grouped scan with 8 and 32 disjoint UNION ALL branches over the same pinned snapshot.",
+    "branchCounts": [1, 8, 32],
+    "sql": "SELECT cid,eventtype,count(*) events,sum(severity_id) severity_total FROM {table} WHERE cid IN ({customers}) AND eventtype IN ({event_types}) GROUP BY cid,eventtype"
   }
 ]

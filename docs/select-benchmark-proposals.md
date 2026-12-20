@@ -1,16 +1,16 @@
 # SELECT benchmark proposals
 
-The feature-focused SELECT suite is implemented for Minikube MAP/VARIANT smoke
-checks and GKE MAP-only OSS/Comet comparisons. Executable SQL, brief workload
-and feature descriptions live in [the registry](../sql/select/README.md).
-The additional stress experiments below remain proposals.
+For the current 63-query suite, see the [query catalog](query-catalog.md).
+The original Q01–Q15 registry below is still used by [Minikube](minikube.md)
+on MAP and VARIANT and by [GKE Spark and Comet](gke.md) and [Trino](trino.md)
+on MAP. Its [SQL templates](../sql/select/queries.json) are shared with
+analytics, which adds a timing predicate to Q14 and uses a different fixture.
 
-The [distributed data lake benchmark roadmap](benchmark-roadmap.md) tracks
-query coverage gaps, dataset changes and experiments connecting reads to
-compaction and CDC. The [local analytics suite](local-analytics.md) extends
-the 15 queries below through Q61 on a new one-hour fixture.
+The controlled regex experiments below are proposals. The
+[roadmap](benchmark-roadmap.md) tracks experiments connecting queries,
+compaction and CDC.
 
-## Current query suite
+## Original 15-query suite
 
 | ID | Workload | Main feature |
 |---|---|---|
@@ -41,7 +41,7 @@ incorrect. Bound the time interval and account for process-ID reuse. Aggregate o
 deduplicate where necessary to avoid an accidental many-to-many explosion.
 
 Resolve field names against the generated schema before implementing SQL. Column
-promotion depends on the calibration profile; a field can be promoted or remain
+promotion depends on the selected field list. A field can be promoted or remain
 in `attributes`. The table has synthetic, flattened OCSF-derived fields rather
 than nested native OCSF documents. See [the dataset contract](dataset.md).
 

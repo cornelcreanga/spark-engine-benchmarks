@@ -77,12 +77,18 @@ def launch(reference, spark_image):
 
 def catalog_handler(table, location, metadata):
     """Expose just the pinned HadoopCatalog table via read-only Iceberg REST."""
-    path = '/v1/namespaces/events/tables/' + table
-    routes = {
-        '/v1/config': dict(defaults={}, overrides={}),
-        '/v1/namespaces/events': dict(namespace=['events'], properties={}),
-        path: {'metadata-location':location.as_uri(), 'metadata':metadata},
-    }
+    return read_only_catalog({('events', table): (location, metadata)})
+
+
+def read_only_catalog(tables):
+    routes = {'/v1/config': dict(defaults={}, overrides={})}
+    reports = set()
+    for (namespace, table), (location, metadata) in tables.items():
+        base = '/v1/namespaces/' + namespace
+        path = base + '/tables/' + table
+        routes[base] = dict(namespace=[namespace], properties={})
+        routes[path] = {'metadata-location':location.as_uri(), 'metadata':metadata}
+        reports.add(path + '/metrics')
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -99,7 +105,7 @@ def catalog_handler(table, location, metadata):
 
         def do_POST(self):
             # Acknowledge the optional Iceberg scan report. No catalog writes.
-            if self.path != path+'/metrics':
+            if self.path not in reports:
                 self.send_error(405)
                 return
             self.send_response(204)
@@ -136,9 +142,12 @@ def check_pair(qid, expected, off, on):
 
 def compare(reference, output, clients, snapshot):
     rows = read(reference/'query-validation.json')
-    repetitions = read(reference/'manifest.json')['repetitions']
+    baseline = read(reference/'manifest.json')['repetitions']
+    counts = {r['query']:r['repetitions'] for r in read(reference/'summary.json').get('caseMedians', [])
+              if r['table']=='map' and r['case']=='base'}
     pairs = []
     for qid in PAGE_IDS:
+        repetitions = counts.get(qid, baseline)
         validations = [row for row in rows if row['query'] == qid and row['validation'] == 'exact'
                        and row['case'] == 'base' and row['table'] == 'map']
         if len(validations) != repetitions or len({tuple(v['fingerprint']) for v in validations}) != 1:

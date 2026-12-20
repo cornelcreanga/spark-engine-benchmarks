@@ -135,7 +135,8 @@ class Tables:
         if snapshot == entry['snapshot'] or stats['rows'] != entry['stats']['rows']:
             raise RuntimeError('Expected a new sorted snapshot with the same row count: ' + table)
         self.views[key] = f'{table} VERSION AS OF {snapshot}'
-        inversions = self.verify_order(self.views[key], table, stats)
+        inversions = (None if getattr(self.args, 'skip_verification', False)
+                      else self.verify_order(self.views[key], table, stats))
         entry.update(inputSnapshot=entry['snapshot'], inputStats=entry['stats'],
                      snapshot=snapshot, stats=stats, sortOrder=order, inversions=inversions,
                      procedure=[r.asDict() for r in result])
@@ -274,16 +275,24 @@ class Tables:
             attrs = ('ocsf_typed_attributes(eventtype,attributes) AS attributes' if key == 'variant'
                      else project_http(key == 'mixed'))
             create(key, f'SELECT {scalar},{attrs} FROM {events}', spec)
-        state['inputFingerprint'] = self.logical_digest('map', events)
-        logical = {}
+        skip = getattr(self.args, 'skip_verification', False)
+        if not skip:
+            state['inputFingerprint'] = self.logical_digest('map', events)
+            state['logicalFingerprints'] = {}
         for key in layouts:
             self.sort_events(key, state['tables'][key])
-            logical[key] = self.logical_digest(key, self.views[key])
-            if logical[key] != state['inputFingerprint']:
-                raise RuntimeError('Logical event mismatch for '+key)
-        state['logicalFingerprints'] = logical
+            if not skip:
+                digest = self.logical_digest(key, self.views[key])
+                if digest != state['inputFingerprint']:
+                    raise RuntimeError('Logical event mismatch for '+key)
+                state['logicalFingerprints'][key] = digest
         self.build_dimensions(create, aligned, scalar)
-        state['distribution'] = self.validate_tables()
+        if skip:
+            state['verification'] = 'skipped'
+            state['distribution'] = dict(rows=state['tables']['map']['stats']['rows'],
+                                         httpJoins=dict(region=self.critical_region()))
+        else:
+            state['distribution'] = self.validate_tables()
         for key, entry in state['tables'].items():
             if self.current(entry['table']) != entry['snapshot']:
                 raise RuntimeError('Snapshot changed during preparation')
@@ -318,6 +327,13 @@ class Tables:
         create('domains', f"""SELECT DISTINCT element_at(attributes,'http_request.url.domain') domain
                FROM {events} WHERE eventtype='http_activity'""")
 
+    def critical_region(self):
+        region = self.sql(f"""SELECT m.region,count(*) n FROM {self.views['inventory']} m JOIN {self.views['map']} e
+            ON e.cid=m.cid AND e.sid=m.sid WHERE m.is_critical GROUP BY m.region ORDER BY n DESC,m.region LIMIT 1""").first()
+        if not region:
+            raise RuntimeError('No matching critical machine for Q24')
+        return region['region']
+
     def validate_tables(self):
         t = self.views
         events = t['map']
@@ -349,16 +365,13 @@ class Tables:
                    count_if(resolved IS NOT NULL AND contacted IS NULL) dnsOnly,
                    count_if(in_window) ordered,
                    count_if(in_window AND contacted<=resolved + INTERVAL 1 SECOND) rapid FROM stages""")
-        region = one(f"""SELECT m.region,count(*) n FROM {t['inventory']} m JOIN {events} e
-            ON e.cid=m.cid AND e.sid=m.sid WHERE m.is_critical GROUP BY m.region ORDER BY n DESC,m.region LIMIT 1""")
-        if not region:
-            raise RuntimeError('No matching critical machine for Q24')
+        region = self.critical_region()
         report['httpJoins'] = one(f"""SELECT count(*) total,count(m.sid) inventory,
             count(x.eventid) enrichment,count_if(m.sid IS NOT NULL AND x.eventid IS NOT NULL) both
             FROM {events} e LEFT JOIN {t['inventory']} m ON e.sid=m.sid AND e.cid=m.cid
-            AND m.is_critical AND m.region={self.shared.literal(region['region'])}
+            AND m.is_critical AND m.region={self.shared.literal(region)}
             LEFT JOIN {t['enrichment']} x ON x.eventid=e.eventid WHERE e.eventtype='http_activity'""")
-        report['httpJoins']['region'] = region['region']
+        report['httpJoins']['region'] = region
         check_populations(report)
         report['customersByVolume'] = [r[0] for r in self.sql(
             f'SELECT count(*) n FROM {events} GROUP BY cid ORDER BY n').collect()]

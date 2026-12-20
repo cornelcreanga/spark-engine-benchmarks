@@ -1,7 +1,9 @@
 # Getting started
 
-Run commands from the repository root. Start with OSS and a smoke dataset, then
-add other engines. See [the architecture](architecture.md) before changing profiles.
+Run commands from the repository root. For SQL, start with the
+[local analytics smoke](local-analytics.md#run-locally) in Docker. For
+compaction, follow the OSS walkthrough below. See [the architecture](architecture.md)
+before changing profiles.
 
 ## Prerequisites
 
@@ -29,8 +31,9 @@ when you only want to inspect configuration.
 
 ## First EKS smoke test
 
-These commands create billable resources only at the explicit apply/bootstrap/image/run
-steps. First configure your AWS CLI profile and confirm the target identity.
+Applying the plan starts billable infrastructure. Publishing images, preparing
+data and running jobs can add storage and compute charges. First configure
+your AWS CLI profile and confirm the target identity.
 Replace all example account, IAM role and public CIDR values before planning.
 The [EKS guide](eks.md) covers permissions, private networking, quotas and teardown.
 
@@ -72,7 +75,7 @@ python3 scripts/results/summarize.py
 
 Image publication uses the registry rendered from your Terraform outputs. `prepare`
 is safe to repeat for matching input; it does not overwrite a table with a different
-fingerprint. The shared comparison smoke disables row validation for speed. Enable
+fingerprint. The 1 GiB workload sets one repetition and disables row validation. Enable
 `validation.enabled=true` in the local overlay when you want the separate OSS check;
 Trino validation additionally requires the optional Trino service/configuration.
 Basic CPU/memory collection is independent of validation.
@@ -103,4 +106,4 @@ storage charges after workers stop.
 ## Other deployment options
 
 Use the [Kubernetes guide](kubernetes.md) for an existing EKS/GKE/other cluster or
-[EMR guide](emr.md) for EMR Steps. No Minikube or LocalStack is required by this project.
+[EMR guide](emr.md) for EMR Steps. The [Minikube smoke](minikube.md) is a separate MAP/VARIANT workflow.

@@ -2,6 +2,9 @@
 """Offline registry, layout selection and validation checks for analytics-v1."""
 import importlib.util
 import json
+import re
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
@@ -12,12 +15,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT/'scripts/benchmarks'
 sys.path.insert(0, str(SCRIPTS))
 from analytics_pages import PAGE_IDS, central_bounds, page_parameters, point_candidates, select_pages
+from analytics_planning import EVENT_TYPES, union_panel
 from analytics_diagnostics import coverage, density_filters, page_geometry, physical_evidence, sweep_ranges, trace_summary
 from analytics_suites import SUITES, selection
+from analytics_timing import (case_medians, repetition_target, sampling_policy, timing_breakdown)
 from analytics_scaled import reference_case
 from analytics_queries import Queries, cases, domain_lists, filename_selection, join_evidence, restrict_layout, suite
 from analytics_reference import (Reference, above_mean_traffic, boolean_matches, check_estimates, fingerprint,
-                                 machine_activity, network_neighbors, peak, running_traffic, time_peak)
+                                 machine_activity, network_neighbors, peak, risk_report, running_traffic, time_peak,
+                                 union_report)
 from analytics_tables import LAYOUTS, Tables, VERSION, NAMES, check_populations
 from trino_pages import COUNTER, check_pair, scan_metrics, trino
 
@@ -29,6 +35,7 @@ ASSETS = ROOT/'sql/select'
 
 def case_parameters():
     params = {k:k for k in LAYOUTS}
+    params.update(inventory='inventory', union_customers=[f'customer{i}' for i in range(8)])
     params['wide_fields'] = ','.join('c'+str(i) for i in range(205)) + ',digest(e,a)'
     params['points'] = {tier:dict(id=tier, cid='cid', sid='sid', kind='file_activity')
                         for tier in ('low','mid','high')}
@@ -38,6 +45,100 @@ def case_parameters():
 
 
 class AnalyticsTest(unittest.TestCase):
+    def test_local_query_memory(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location('local_analytics', SCRIPTS/'local-analytics.py')
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+        for size,engine,limit,heap,offheap in [('s','comet','18g','6g','8g'), ('s','oss','18g','14g','0g'),
+                                                ('smoke','comet','12g','5g','3g'), ('smoke','oss','12g','8g','0g')]:
+            with self.subTest(size=size,engine=engine), TemporaryDirectory() as temp:
+                root = Path(temp)/'build'/'fixture'
+                root.mkdir(parents=True)
+                (root/'prepared.json').write_text('{}')
+                argv = ['local-analytics.py','--output',str(root),'--size',size,'--engine',engine,'--phase','queries']
+                def complete(command, **kwargs):
+                    next(root.glob('run-*')).joinpath('status.json').write_text('{"status":"success"}')
+                with (patch.object(launcher,'ROOT',Path(temp)), patch.object(sys,'argv',argv),
+                      patch.object(launcher,'stage'), patch.object(launcher,'stage_comet'),
+                      patch.object(launcher.subprocess,'run',side_effect=complete) as run):
+                    launcher.main()
+                command = run.call_args.args[0]
+                plan = json.loads(next(root.glob('run-*/plan.json')).read_text())
+                self.assertEqual(command[command.index('--memory')+1], limit)
+                self.assertEqual(command[command.index('--driver-memory')+1], heap)
+                self.assertEqual((plan['memory'],plan['heap']), (limit,heap))
+                self.assertEqual(plan['config'].get('spark.memory.offHeap.size','0g'), offheap)
+                self.assertEqual('spark.memory.offHeap.size='+offheap in command, engine=='comet')
+
+    def test_adaptive_threshold_and_cap(self):
+        args = SimpleNamespace(repetitions=2, short_query_seconds=None, short_repetitions=None)
+        policy = sampling_policy(args, True)
+        self.assertEqual(repetition_target(policy, [1]), 2)
+        self.assertEqual(repetition_target(policy, [2,8]), 2)
+        self.assertEqual(repetition_target(policy, [1,8,90,90]), 5)
+        self.assertEqual(repetition_target(sampling_policy(args, False), [1,1]), 2)
+        args.short_query_seconds = 0
+        self.assertEqual(repetition_target(sampling_policy(args, True), [0.1,0.2]), 2)
+        args.short_query_seconds, args.short_repetitions = 1.5, 7
+        self.assertEqual(repetition_target(sampling_policy(args, False), [1,1]), 7)
+        for threshold, count in [(0,5), (-1,5), (float('nan'),5), (float('inf'),5), (5,2)]:
+            args.short_query_seconds, args.short_repetitions = threshold, count
+            with self.assertRaises(ValueError):
+                sampling_policy(args, True)
+
+    def test_medians_use_each_case_and_layout_independently(self):
+        policy = dict(minRepetitions=2, maxRepetitions=5, shortQuerySeconds=5)
+        rows = [dict(query='Q55', table=table, case=case, repetition=i, wallSeconds=t,
+                     planningSeconds=t/10, taskSpanSeconds=0.1, otherSeconds=None)
+                for table,case,times in [('map','in-10',[1,3,200,2,4]), ('map','in-1000',[6,8]),
+                                         ('nested','in-10',[4,6])]
+                for i,t in enumerate(times,1)]
+        medians = case_medians(rows, policy)
+        self.assertEqual([(r['repetitions'],r['medianSeconds']) for r in medians], [(5,3),(2,7),(2,5)])
+        self.assertEqual(medians[0]['initialMedianSeconds'], 2)
+        self.assertEqual(medians[0]['medianPlanningSeconds'], 0.3)
+        self.assertIsNone(medians[0]['medianOtherSeconds'])
+        for bad in [rows[:-1], rows+[rows[0]], rows[1:]]:
+            with self.assertRaisesRegex(RuntimeError,'Incomplete'):
+                case_medians(bad, policy)
+
+    def test_planning_and_task_span_do_not_double_count(self):
+        metrics = dict(taskAttempts=4,firstTaskLaunchMs=1200,lastTaskFinishMs=1800,executorRunMs=2000)
+        times = timing_breakdown(1, metrics, [(1100,1250),(1000,1150),(1100,1150),(1700,1850)])
+        self.assertEqual(times['planningSeconds'], 0.25)
+        self.assertEqual(times['taskSpanSeconds'], 0.6)
+        self.assertAlmostEqual(times['otherSeconds'], 0.15)
+        no_tasks = timing_breakdown(0.1, dict(taskAttempts=0), [(1200,1230)])
+        self.assertEqual(no_tasks['taskSpanSeconds'], 0)
+        self.assertAlmostEqual(no_tasks['otherSeconds'], 0.07)
+        self.assertIsNone(timing_breakdown(1, metrics, [])['planningSeconds'])
+        self.assertIsNone(timing_breakdown(0.2, metrics, [(1000,1050)])['taskSpanSeconds'])
+        self.assertIsNone(timing_breakdown(1, dict(taskAttempts=1), [(1000,1100)])['otherSeconds'])
+
+    def test_query_catalog_matches_registry(self):
+        catalog = (ROOT / 'docs/query-catalog.md').read_text()
+        entries = re.findall(r'^### (Q\d+) (.*?)(?=^### |\Z)', catalog, re.M | re.S)
+        queries = suite(ASSETS)
+        self.assertEqual([qid for qid, _ in entries], [q['id'] for q in queries])
+
+        def tokens(sql):
+            # Ignore SQL layout while keeping quoted literals and identifiers intact.
+            return re.findall(r"'(?:''|[^'])*'|\w+|[^\s]", sql.strip().rstrip(';'))
+
+        for (qid, entry), query in zip(entries, queries):
+            with self.subTest(query=qid):
+                count = len(list(cases(query, case_parameters(), shared)))
+                self.assertRegex(entry, rf'\b{count} standard cases?\b')
+                self.assertIn('What are we looking for?', entry)
+                blocks = re.findall(r'```sql\n(.*?)\n```', entry, re.S)
+                statements = [tokens(stmt) for block in blocks
+                              for stmt in re.sub(r'(?m)^--.*', '', block).split(';')]
+                for sql in [query['sql'], *query.get('variants', {}).values()]:
+                    self.assertIn(tokens(sql), statements)
+
     def test_suites(self):
         counts = {}
         for q in suite(ASSETS):
@@ -53,8 +154,10 @@ class AnalyticsTest(unittest.TestCase):
         self.assertIn('Q56', SUITES['distributed'])
         self.assertEqual(SUITES['windows'], ('Q05','Q21','Q28','Q56','Q58','Q59'))
         self.assertEqual(sum(counts[q] for q in SUITES['windows']),14)
-        self.assertEqual(len(SUITES['distributed']),23)
-        self.assertEqual(sum(counts[q] for q in SUITES['distributed']),34)
+        self.assertEqual(len(SUITES['distributed']),25)
+        self.assertEqual(sum(counts[q] for q in SUITES['distributed']),39)
+        self.assertEqual(SUITES['planning'], ('Q55', 'Q62', 'Q63'))
+        self.assertEqual(sum(counts[q] for q in SUITES['planning']),11)
         self.assertEqual(sum(counts[q] for q in SUITES['core']),53)
         combined = selection(['core','page-index'],'')
         self.assertEqual(sum(counts[q] for q in combined['ids']),58)
@@ -112,11 +215,11 @@ class AnalyticsTest(unittest.TestCase):
 
     def test_cases(self):
         queries = suite(ASSETS)
-        self.assertEqual(len({q['feature'] for q in queries}), 61)
+        self.assertEqual(len({q['feature'] for q in queries}), 63)
         params = case_parameters()
         rendered = {(q['id'], layout, case): values for q in queries
                     for layout, case, sql, values in cases(q, params, shared)}
-        self.assertEqual(len(rendered), 124)
+        self.assertEqual(len(rendered), 129)
         for tier in ('low','mid','high'):
             for stage in ('base','tenant','kind','machine'):
                 self.assertEqual(rendered['Q17','map',tier+'-'+stage]['id'], shared.literal(tier))
@@ -171,10 +274,62 @@ class AnalyticsTest(unittest.TestCase):
     def test_reject_invalid_selection(self):
         runner = Queries()
         runner.assets = ASSETS
-        for ids in ('Q00', 'Q40,Q40', 'Q62', 'Q35,'):
+        for ids in ('Q00', 'Q40,Q40', 'Q64', 'Q35,'):
             runner.args = SimpleNamespace(query_ids=ids)
             with self.assertRaises(ValueError):
                 runner.selected()
+
+    def test_risk_policy_expansion(self):
+        query = next(q for q in suite(ASSETS) if q['id'] == 'Q62')
+        sql = {name:template.format(**values)
+               for _,name,template,values in cases(query,case_parameters(),shared)}
+        self.assertEqual(set(sql), {'compact', 'expanded'})
+        self.assertGreaterEqual(len(sql['expanded'].encode()), 50_000)
+        self.assertEqual(sql['expanded'].count(' OR '), 28*7)
+        self.assertEqual(sql['expanded'].count(' AS risk_'), 28)
+        # Exercise all eight combinations at equality and either side of the
+        # threshold range. Include tied byte counts and machines with no HTTP.
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE inventory(cid,sid,department,risk_score,is_critical)')
+            db.execute('CREATE TABLE map(cid,sid,eventtype,traffic__bytes_in,traffic__bytes_out,http_response__code)')
+            fleet, events = {}, []
+            for flags in range(8):
+                for risk in (1,2,19,20,21,82,83,84,99):
+                    sid = f'{flags}-{risk}'
+                    critical, sent = bool(flags & 1), 2 if flags & 2 else 1
+                    fleet['c',sid] = SimpleNamespace(department=sid,risk_score=risk,is_critical=critical)
+                    db.execute('INSERT INTO inventory VALUES (?,?,?,?,?)', ('c',sid,sid,risk,critical))
+                    db.execute("INSERT INTO map VALUES ('c',?,'network_activity',1,?,NULL)", (sid,sent))
+                    events.append(SimpleNamespace(cid='c',sid=sid,eventtype='network_activity',
+                                                  traffic__bytes_in=1,traffic__bytes_out=sent))
+                    if flags & 4:
+                        db.execute("INSERT INTO map VALUES ('c',?,'http_activity',NULL,NULL,400)", (sid,))
+                        events.append(SimpleNamespace(cid='c',sid=sid,eventtype='http_activity',http_response__code=400))
+            expected = risk_report(events, fleet)
+            for statement in sql.values():
+                self.assertCountEqual(db.execute(statement), expected)
+
+    def test_union_branches(self):
+        query = next(q for q in suite(ASSETS) if q['id'] == 'Q63')
+        params = case_parameters()
+        ids = params['union_customers']
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE map(cid,eventtype,severity_id)')
+            events = [SimpleNamespace(cid=cid,eventtype=kind,severity_id=severity)
+                      for cid in ids+['outside'] for kind in (*EVENT_TYPES,'unused') for severity in (1,1,3)]
+            db.executemany('INSERT INTO map VALUES (?,?,?)', [(e.cid,e.eventtype,e.severity_id) for e in events])
+            expected = union_report(events, ids)
+            self.assertEqual(len(expected), 32)
+            for _,name,template,values in cases(query,params,shared):
+                sql = template.format(**values)
+                self.assertEqual(name, f"branches-{sql.count('UNION ALL')+1}")
+                self.assertCountEqual(db.execute(sql), expected)
+        rows = [SimpleNamespace(cid=str(i)) for i in range(15)]
+        app = SimpleNamespace(shared=shared,sql=lambda _:SimpleNamespace(collect=lambda:rows))
+        self.assertEqual(union_panel(app,'map'), [str(i) for i in range(0,15,2)])
+        rows.clear()
+        with self.assertRaises(RuntimeError):
+            union_panel(app,'map')
 
     def test_cte_consumers_and_subqueries(self):
         query = next(q for q in suite(ASSETS) if q['id'] == 'Q56')
@@ -231,11 +386,12 @@ class AnalyticsTest(unittest.TestCase):
         plan = node(6,'BroadcastHashJoinExec',[probe,reused])
         scans, evidence = physical_evidence(plan)
         self.assertEqual([s['subquery'] for s in scans], [False, True])
-        self.assertEqual(evidence, dict(aggregateNodes=1,subqueryScans=1,reusedExchanges=1,
+        self.assertEqual(evidence, dict(aggregateNodes=1,subqueryScans=1,reusedExchanges=1,unionNodes=0,
                                        windowNodes=0,sortNodes=0,shuffleExchanges=0,
                                        reusedSubqueries=0,cacheScans=0))
         # Two paths to the same Spark plan ID must not inflate the counts.
         scans, evidence = physical_evidence(node(7,'UnionExec',[branch, branch]))
+        self.assertEqual(evidence['unionNodes'],1)
         self.assertEqual(len(scans),1)
         self.assertEqual(evidence['aggregateNodes'],1)
         window = node(10,'WindowExec',[node(9,'SortExec',[node(8,'ShuffleExchangeExec')])])
@@ -448,7 +604,8 @@ class AnalyticsTest(unittest.TestCase):
                 ('Q33','base',('Q24','base')), ('Q55','in-10000',('Q55','in-10')),
                 ('Q56','filtered',('Q56','filtered')), ('Q56','window',('Q56','base')),
                 ('Q57','negated',('Q57','base')), ('Q58','reverse',('Q58','base')),
-                ('Q58','destination',('Q58','destination')), ('Q61','except',('Q61','except'))]:
+                ('Q58','destination',('Q58','destination')), ('Q61','except',('Q61','except')),
+                ('Q62','expanded',('Q62','compact')), ('Q63','branches-32',('Q63','branches-1'))]:
             self.assertEqual(reference_case(qid,case),expected)
 
     def test_rotation_retains_all_standard_cases(self):
@@ -462,7 +619,7 @@ class AnalyticsTest(unittest.TestCase):
         expected = list(q.workload(suite(ASSETS), case_parameters(), None))
         actual = list(q.rotating_workload(suite(ASSETS),case_parameters(),None,{}))
         self.assertCountEqual(expected, actual)
-        self.assertEqual(len(actual),124)
+        self.assertEqual(len(actual),129)
         q.choice = {'onlyLayout':'mixed'}
         retry = list(q.rotating_workload(suite(ASSETS),case_parameters(),None,{}))
         self.assertEqual(retry, [row for row in actual if row[1]=='mixed'])
@@ -475,7 +632,7 @@ class AnalyticsTest(unittest.TestCase):
         full = selection(['full'], '')
         self.assertEqual(len(restrict_layout(queries, full, 'mixed')['ids']), 10)
         self.assertEqual(len(restrict_layout(queries, full, 'nested')['ids']), 11)
-        self.assertEqual(len(full['ids']), 61)
+        self.assertEqual(len(full['ids']), 63)
         for choice,layout in [(full,'map'), (selection([], 'Q01'),'mixed'),
                               (selection(['nested'],''),'nested')]:
             with self.assertRaises(ValueError):

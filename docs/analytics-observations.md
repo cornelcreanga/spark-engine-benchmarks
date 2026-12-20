@@ -6,6 +6,21 @@ describes the revised SQL and the [local guide](local-analytics.md) describes
 how to generate and validate a fresh input. Keep the two generations separate
 when comparing results.
 
+## Large statements on the revised fixture
+
+Adding [Q62 and Q63](query-catalog.md#large-sql-and-many-branch-unions)
+brought the standard suite to 129 cases. With vectorized Iceberg reads
+enabled, Spark 4.1.4 and Comet 1.2.0 both passed the full suite on the
+10,000-event fixture. All 127 deterministic fingerprints matched.
+Q29 and Q54 passed their separate checks. Comet recorded positive native
+scan counters in 115 cases, including all five new cases. For both Q62
+forms, two of three scans had positive native counters.
+
+The [Q62 sizing check](local-analytics.md#large-sql-and-many-branch-unions)
+exposed large task binaries on Comet. Q63 increased Spark task input as
+the same groups were split across more branches. These observations come
+from the small local fixture. The original S run predates both queries.
+
 ## What changed when we regenerated the fixture
 
 The revised generator uses the same schema and class counts. Its new fingerprint
@@ -153,14 +168,3 @@ calibration, startup and validation ran outside the timers.
 3. Publish category results alongside totals. Q35–Q44 and Q55 accounted for
    51% of Spark and 62% of Comet time in this run. Use fresh baselines after
    changing the generator or the case mix.
-
-## Local evidence
-
-The original detailed notes are in `build/analytics-s/comet/observations.md`.
-The same ignored directory contains `report.md`, `comparison.html`,
-`timings.csv`, `check-design.sql`, `design-checks.txt`, `KeyDensity.java`,
-`check-density.sh` and `key-density.csv`. The revised smoke runs and the
-read-only S checks (`filename-test.sql` and `point-test.sql`) are under
-`build/analytics-redesign/`, along with
-`ReplayAvailability.java` and `replay.csv` for the revised overlap estimates. These
-machine-local files are separate from this repository document.

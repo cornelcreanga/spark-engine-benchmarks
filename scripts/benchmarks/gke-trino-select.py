@@ -137,12 +137,7 @@ class Cluster:
             raise RuntimeError('Kubernetes manifest changed after planning; render a new plan')
         for expected in self.plan['configs'].values():
             catalog = dict(line.split('=',1) for line in expected['data']['bench.properties'].splitlines())
-            for key, value in {'fs.cache.enabled':'false','iceberg.metadata-cache.enabled':'false',
-                               'iceberg.security':'read_only',
-                               'iceberg.rest-catalog.case-insensitive-name-matching':'false',
-                               'iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled':'false'}.items():
-                if catalog.get(key) != value:
-                    raise RuntimeError('Trino cache/read-only policy is missing: '+key)
+            trino.check_catalog(catalog)
 
     def output(self, *args):
         return subprocess.check_output(self.prefix+list(args), text=True)
