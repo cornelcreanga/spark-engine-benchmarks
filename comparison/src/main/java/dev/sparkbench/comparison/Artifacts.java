@@ -31,9 +31,31 @@ final class Artifacts {
                     + "bd1f82618dc59bc0f30399ffcb03add3e66656286692dc6c2be94e4e1f4e7479";
 
     static void stage(String engine, Path runtime) throws Exception {
+        if (engine.equals("flink")) {
+            Path jars = Path.of("flink-sql/build/runtime");
+            require(
+                    Files.isRegularFile(jars.resolve("flink-runtime-" + FlinkSql.VERSION + ".jar"))
+                            && Files.isRegularFile(
+                                    jars.resolve(
+                                            FlinkSql.CONNECTOR + "-" + FlinkSql.ICEBERG + ".jar")),
+                    "Run ./gradlew :flink-sql:stageRuntime first");
+            var manifest = FilesJson.object();
+            try (var files = Files.list(jars)) {
+                for (Path jar : files.sorted().toList()) {
+                    String name = jar.getFileName().toString();
+                    require(
+                            name.endsWith(".jar") && Files.isRegularFile(jar),
+                            "Invalid Flink runtime");
+                    Path dest = Files.copy(jar, runtime.resolve(name));
+                    manifest.put(name, checksum(dest));
+                }
+            }
+            FilesJson.write(runtime.resolve("dependencies.json"), manifest);
+            return;
+        }
         Files.copy(
                 Path.of("comparison/build/libs/comparison.jar"), runtime.resolve("comparison.jar"));
-        if (engine.equals("trino")) return;
+        if (engine.equals("trino") || engine.equals("lakeserve")) return;
         Files.copy(
                 Path.of("jobs/spark40/build/libs/spark-bench-jobs-spark40.jar"),
                 runtime.resolve("jobs.jar"));
@@ -106,12 +128,16 @@ final class Artifacts {
     }
 
     static void verify(Path destination, String sum) throws Exception {
+        require(
+                checksum(destination).equals(sum),
+                "Runtime checksum mismatch for " + destination.getFileName());
+    }
+
+    private static String checksum(Path destination) throws Exception {
         var digest = MessageDigest.getInstance("SHA-512");
         try (InputStream input = new DigestInputStream(Files.newInputStream(destination), digest)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
-        require(
-                HexFormat.of().formatHex(digest.digest()).equals(sum),
-                "Runtime checksum mismatch for " + destination.getFileName());
+        return HexFormat.of().formatHex(digest.digest());
     }
 }

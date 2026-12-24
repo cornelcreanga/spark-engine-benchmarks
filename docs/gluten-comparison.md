@@ -24,8 +24,9 @@ queries, especially casts, arithmetic overflow and invalid input handling.
 Verification is skipped in this runner. See the [Gluten configuration
 reference](https://github.com/apache/gluten/blob/v1.8.0/docs/Configuration.md).
 
-The driver has one CPU and 3 GiB. One seven-core executor has a 4 GiB
-heap, 8 GiB off-heap and 3 GiB overhead. Both JVMs load the Gluten and
+The driver has one CPU and 3 GiB. The single executor uses seven cores
+by default or five with [`--profile local`](local-comparison.md#local-execution).
+Both profiles use a 4 GiB heap, 8 GiB off-heap and 3 GiB overhead. Both JVMs load the Gluten and
 Iceberg JARs on the classpath and allow Netty direct-buffer access for
 native shuffle. Shuffle and spill compression use ZSTD. The profile
 disables the Velox data and file handle caches and Gluten's columnar

@@ -1,0 +1,35 @@
+// Keep Flink and its planner isolated from Spark's Scala and Hadoop classpath.
+def flink = '2.4.0'
+dependencies {
+    implementation project(':comparison')
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.18.2'
+    implementation "org.apache.flink:flink-clients:${flink}"
+    implementation "org.apache.flink:flink-table-api-java-bridge:${flink}"
+    runtimeOnly "org.apache.flink:flink-table-planner-loader:${flink}"
+    runtimeOnly "org.apache.flink:flink-table-runtime:${flink}"
+    runtimeOnly "org.apache.flink:flink-connector-base:${flink}"
+    runtimeOnly "org.apache.flink:flink-connector-files:${flink}"
+    // Iceberg 1.12.0 publishes a connector targeting Flink 2.3. Test it against our pinned engine.
+    implementation "org.apache.iceberg:iceberg-flink-runtime-2.3:${icebergVersion}"
+    runtimeOnly 'org.apache.hadoop:hadoop-client-api:3.4.1'
+    runtimeOnly 'org.apache.hadoop:hadoop-client-runtime:3.4.1'
+    runtimeOnly 'org.slf4j:slf4j-simple:2.0.20'
+}
+
+tasks.register('stageRuntime', Sync) {
+    from configurations.runtimeClasspath
+    from tasks.named('jar')
+    into layout.buildDirectory.dir('runtime')
+}
+
+tasks.register('verifyFlink', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sparkbench.comparison.FlinkSmokeTest'
+    workingDir = rootDir
+    maxHeapSize = '640m'
+    jvmArgs '-Xss32m'
+    systemProperty 'org.slf4j.simpleLogger.defaultLogLevel', 'warn'
+}
+rootProject.tasks.named('verifyUnit') { dependsOn ':flink-sql:testClasses' }
+rootProject.tasks.named('verifyIntegration') { dependsOn ':flink-sql:verifyFlink' }

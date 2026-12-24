@@ -1,4 +1,4 @@
-# Local lake analytics suite
+# Lake Analytics
 
 The [query catalog](query-catalog.md) explains what each query returns, why
 it is included, which queries to compare and what to inspect in the results.
@@ -7,7 +7,8 @@ For a performance-only comparison including Gluten/Velox, Trino and Quanton, use
 [Minikube runner](local-comparison.md). It shares one set of
 parameters and reads only retained table layouts.
 
-Run **63 queries in 129 cases** over one hour of synthetic OCSF events. The suite
+The default runs **63 queries in 129 cases** over one hour of synthetic OCSF events.
+[Two more suites](#opt-in-queries) add 24 queries. The runner
 checks the data model, joins and SQL results on local Spark 4.1.4 and Iceberg
 1.12.0. It uses a fresh Hadoop catalog inside a local Docker volume mount.
 The existing [Minikube prototype](minikube.md) and its 15-query registry remain
@@ -65,6 +66,9 @@ python3 scripts/benchmarks/local-analytics.py --phase queries --output build/ana
 | `planning` | 3 | 11 | Compare Q55 literal lists, Q62 risk rules and Q63 union branches |
 | `distributed` | 25 | 39 | Inspect joins, windows, set operations, exchanges, shuffle and spill using the local Spark runner |
 | `full` | 63 | 129 | All standard cases. Default when no selection is given |
+| `extended` | 19 | 67 on smoke, 73 on S/M | Q64–Q82, including the conditional scalar subqueries inspired by TPC-DS 9 |
+| `ds-patterns` | 5 | 7 | Q83–Q87, covering existence tests, rollups, sparse windows, mixed joins and numeric ranks |
+| `skew-join` | 1 | 2 | [Q88](local-comparison.md#q88-large-skewed-join) compares one hot join key with a uniform distribution on the same wide rows |
 
 Q54 replaces Q46 in `core` so the routine selection stays at 25 IDs. Use
 `distributed` or `full` for Q46's complete ordering across partitions. Its
@@ -93,6 +97,46 @@ generator fingerprint, schemas, current snapshots and `benchmark_input` tags.
 The four event representations also require a `select_sorted` tag. Queries
 read those explicit sorted snapshot IDs and the tagged join inputs. The
 customer-only layout requires a fresh warehouse. Older warehouses are preserved.
+
+## Opt-in queries
+
+Run the optional suites on the prepared small fixture, or isolate one query on
+the [M profile](#run-the-m-profile). The default `full` suite stays at Q01–Q63.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --phase queries \
+  --suite extended --suite ds-patterns --suite skew-join --vectorized
+python3 scripts/benchmarks/local-analytics.py --output build/analytics/m --size m --phase queries \
+  --query-ids Q82 --vectorized --repetitions 1 --short-query-seconds 0
+```
+
+See the [case guide](query-catalog.md#opt-in-query-cases), [SQL templates](../sql/select/analytics-extended.json)
+and [design notes](select-benchmark-proposals.md#proposed-analytics-queries).
+The small fixture uses independent Python calculations. Scaled runs compare
+against Spark controls on the original MAP snapshot and pinned join tables.
+Some controls rerun the same SQL on the original file layout. Save
+`parameters.json`, rendered SQL, case evidence and plans with the results.
+
+- Q66 selects whole customer cohorts by machine ID. The two smoke buckets
+  give two cohort sizes. With 50 occupied buckets the runner uses 1, 5, 25
+  and 50. Q66 and Q67 change a Spark optimizer setting per case and restore
+  it even on failure. `dynamicPruningInPlan` and `runtimeBloomFilterInPlan`
+  flag matching expressions in Spark's plan text. Check scan metrics for
+  actual pruning. Native plans may use different operator names.
+- Q75 uses ten known hits in 10,000, 50,000 and 100,000 IDs and 100 hits in
+  a separate 10,000-ID case. Calibration checks that short misses cannot
+  match real event IDs. Q76 sorts and hashes each path collection on the
+  worker for stable verification. The timing-only runner drains raw arrays.
+- Q77 runs on MAP and NESTED. On S and M it builds the temporary NESTED
+  layout, which requires space for another event table. Q80 ranks wide
+  event rows. Check free disk and spill before scaling either case.
+- Q79 compares interpolated values with a latency histogram and checks the
+  approximate values against tie-aware ranks at accuracy 10,000.
+- Q82 runs 5, 10 and 20 bands, each as scalar subqueries, as conditional
+  aggregates and with an extra copy of the last count. The first band is
+  empty. The others alternate between a count above the threshold and
+  equality. Averages use relative and absolute tolerances of `1e-9`.
+  The number of subqueries alone cannot establish the number of scans.
 
 ## Run the S profile
 
@@ -156,16 +200,45 @@ pre-sort MAP and pinned join inputs. Equivalent cases share a control.
 Q14, Q17, Q22, Q60, Q61 and Q63 also check output cardinalities. Q31 compares
 the sum of group counts with the independently measured HTTP overlap.
 Q29 checks exact machine rates and percentile rank. Q54 verifies the actual
-returned subset against the customer and event IDs. Q46 checks partition
+returned subset against the sparse event ID filter and pre-sort rows. Q46 checks partition
 ordering and boundaries outside timing. This differential check shares
 Spark SQL semantics with the measured run. Keep the independent small
 Python reference as a separate correctness check. Warm-ups are recorded
 separately and excluded from the measured summary. Local timings describe
 one machine. See [GKE](gke.md#analytics-s-pilot) for a distributed deployment.
 
+## Run the M profile
+
+[Size M](../config/workloads/ocsf-analytics-m.properties) targets **100 GiB of
+compressed MAP input** before sorting in a separate `analytics_m_v1` namespace.
+It uses the same fleet, CPU and memory settings, layout rotation and sampling
+as [size S](#run-the-s-profile). Allow extra disk space for both MAP snapshots,
+the six join tables, shuffle files and any temporary layouts.
+
+```bash
+python3 scripts/benchmarks/local-analytics.py --size m --phase generate --output build/analytics/m
+python3 scripts/benchmarks/local-analytics.py --size m --phase prepare --output build/analytics/m \
+  --skip-sort-fingerprint
+python3 scripts/benchmarks/local-analytics.py --size m --phase queries --output build/analytics/m \
+  --query-ids Q25,Q32 --vectorized
+```
+
+After generation, reuse the directory containing `generated.json`. Preparation
+calls Iceberg's `rewrite_data_files` with the sort strategy. The optional
+`--skip-sort-fingerprint` saves two full-row scans by omitting the comparison
+of row hashes before and after the sort. It retains row-count, physical
+order, population and snapshot checks. The runner records this choice as
+`"sortFingerprint": "skipped"` in `prepared.json`. A later query job that needs
+a temporary layout computes one reference fingerprint from sorted MAP for
+that job and checks each conversion against it.
+
+The option applies to rotating `--phase prepare` runs (S, M or smoke with
+`--rotate-layouts`). Use `--skip-verification` separately only for a timing-only
+export. It omits further checks that the local `queries` phase requires.
+
 ## Adaptive repetitions and timing
 
-The S pilot starts with two measured runs for each query, table and case.
+The S and M pilots start with two measured runs for each query, table and case.
 If their median wall time is **below five seconds**, it adds three runs.
 The reported median includes all five. At exactly five seconds the case
 stops at two. Each layout and parameter choice gets its own decision, so
@@ -351,7 +424,8 @@ groups, so file ranges may overlap.
 ### 5. Exercise the query suite
 
 The launcher combines [Q01–Q15](../sql/select/queries.json) with
-[Q16–Q63](../sql/select/analytics-v1.json). The original queries run on MAP.
+[Q16–Q63](../sql/select/analytics-v1.json) and loads
+[Q64–Q88](../sql/select/analytics-extended.json) on request. The original queries run on MAP.
 Q06 and Q13 use two observed HTTP keys. The inherited template names
 `shredded` and `residual` have no physical significance here.
 
@@ -360,12 +434,12 @@ Q06 and Q13 use two observed HTTP keys. The inherited template names
 | Q01–Q15 | Minute rollups, top N, exact distinct, process correlations, lag, attribute lookup and expansion, regex, selective reads and an absent ID |
 | Q16–Q18 | Count and numeric scan, four point-lookup predicates, projections of 2, 20, 200 and all columns |
 | Q19–Q22 | Ordered latest events, multiple distinct counts, rolling 100-row and five-minute windows, and filename suffix filtering |
-| Q23–Q28 | Broadcast inventory, selective inventory, merge join, hot classification, unmatched machines and latest enrichment version |
+| Q23–Q28 | Full inventory, selective inventory, event ID join, hot classification, unmatched machines and latest enrichment version |
 | Q29–Q34 | Approximate cardinality and percentile, grouping sets, three-way join, aligned buckets, semi-join and temporal join |
 | Q35–Q44 | All four layouts for leaf reads, predicates, array membership, higher-order functions, explosion, mixed fields, dictionary join and URL ranking |
 | Q45–Q48 | Conditional byte sums, complete ordered output, overlapping union with deduplication and a correlated scalar subquery |
 | Q49–Q53 | Parquet page skipping for sorted filters, MAP reads, an unsorted control and disjoint machine IDs |
-| Q54 | Customer filter and unordered `LIMIT 100`, paired with Q19 |
+| Q54 | Sparse event ID suffixes across customers and unordered `LIMIT 100` |
 | Q55 | Literal HTTP domain lists of 10, 1,000 and 10,000 entries on MAP and NESTED |
 | Q56 | Reuse of a common table expression (CTE), branch-specific filtering, repeated subqueries and a partition-wide window |
 | Q57 | Equivalent Boolean predicates with overlapping and null inputs |
@@ -399,8 +473,8 @@ python3 scripts/benchmarks/local-analytics.py --output build/analytics/reuse --p
   --query-ids Q19,Q54,Q55 --trace-reads --repetitions 2
 ```
 
-Q19 and Q54 use the same customer, four columns and limit. Q19 requires
-the latest events. Q54 can finish as soon as it finds 100 qualifying rows.
+Q19 requires the latest 100 events for one customer. Q54 can finish after
+finding any 100 events with IDs ending in `0000` or `0001` across all customers.
 Inspect the physical plans, `localFiles` and `localBytes`. A limit on output
 alone does not establish that the reader stopped early. All Q19 and Q54 cases
 use a terminal Spark collect and hash the bounded result in Python inside
@@ -626,7 +700,8 @@ requires a separate measurement.
 - Use these results for correctness and plan diagnostics. The smoke sort target
   is 8 MiB. Cold-cache and multi-node comparisons require separate runs. The
   Python reference collects inputs on the driver and rejects fixtures over
-  50,000 rows. The [S profile](#run-the-s-profile) uses distributed controls.
+  50,000 rows. The [S](#run-the-s-profile) and [M](#run-the-m-profile)
+  profiles use distributed controls.
   See the [roadmap](benchmark-roadmap.md) for additional comparisons.
 
 The dated results below use the original generator. See the [revision 2
@@ -672,8 +747,8 @@ across MAP, NESTED, VARIANT and MIXED.
 | HTTP header arrays | 219 absent, 119 empty, maximum length 128 across 1,200 requests |
 | Relations | All events resolved to inventory, all 100 findings linked to launches, 8,010 enrichment keys, 12,048 versions |
 | Q11 and Q15 | Both empty, with the separate positive regex fixtures passing |
-| Q23 | Broadcast hash join on inventory |
-| Q25 and Q32 | Identical 665 output groups. Both sort-merge joins. Q25 had two event-ID exchanges, Q32 had zero. Both had an exchange for the final aggregation. |
+| Q23 | Broadcast hash join on inventory in this earlier hinted run |
+| Q25 and Q32 | Identical 665 output groups. Both earlier hinted plans used sort-merge joins. Q25 had two event-ID exchanges, Q32 had zero. Both had an exchange for the final aggregation. |
 | Q29 | 84 estimated and actual machines, estimated p95 of 394 events per active machine |
 
 All 170 query fingerprints matched the previous smoke run using hour,

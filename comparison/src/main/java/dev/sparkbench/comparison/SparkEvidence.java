@@ -9,23 +9,51 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.spark.sql.catalyst.expressions.SortOrder;
 import org.apache.spark.sql.execution.QueryExecution;
 import org.apache.spark.sql.execution.SparkPlan;
+import org.apache.spark.sql.execution.adaptive.AQEShuffleReadExec;
+import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec;
+import org.apache.spark.sql.execution.adaptive.QueryStageExec;
 
 import java.util.*;
 
 final class SparkEvidence {
-    private final Set<Integer> seen = new HashSet<>();
+    private final Set<SparkPlan> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<String, Integer> counts = new HashMap<>();
     private final ArrayNode scans = JSON.createArrayNode(),
             comet = JSON.createArrayNode(),
             gluten = JSON.createArrayNode();
     private int subqueryScans;
+    private int coalescedReads, skewedReads, adaptivePlans, finalPlans;
+
+    // AQE and query stages are leaves in the ordinary SparkPlan tree. Inspect only
+    // materialized plans here. Calling finalPhysicalPlan() could start another job.
+    static SparkPlan executed(SparkPlan node) {
+        while (true) {
+            if (node instanceof AdaptiveSparkPlanExec adaptive) node = adaptive.executedPlan();
+            else if (node instanceof QueryStageExec stage) node = stage.plan();
+            else return node;
+        }
+    }
 
     private int count(String... kinds) {
         return Arrays.stream(kinds).mapToInt(k -> counts.getOrDefault(k, 0)).sum();
     }
 
     private void visit(SparkPlan node, boolean nested) {
-        if (!seen.add(node.id())) return;
+        if (!seen.add(node)) return;
+        if (node instanceof AdaptiveSparkPlanExec adaptive) {
+            adaptivePlans++;
+            if (adaptive.isFinalPlan()) finalPlans++;
+            visit(adaptive.executedPlan(), nested);
+            return;
+        }
+        if (node instanceof QueryStageExec stage) {
+            visit(stage.plan(), nested);
+            return;
+        }
+        if (node instanceof AQEShuffleReadExec read) {
+            if (read.hasCoalescedPartition()) coalescedReads++;
+            if (read.hasSkewedPartition()) skewedReads++;
+        }
         String kind = node.getClass().getSimpleName();
         counts.merge(kind, 1, Integer::sum);
         ObjectNode metrics = object();
@@ -135,11 +163,19 @@ final class SparkEvidence {
                         stats.count("ReusedSubqueryExec"),
                         "cacheScans",
                         stats.count("InMemoryTableScanExec"));
+        plan.put("adaptivePlans", stats.adaptivePlans)
+                .put("finalAdaptivePlans", stats.finalPlans)
+                .put("coalescedReads", stats.coalescedReads)
+                .put("skewedReads", stats.skewedReads)
+                .put("sortMergeJoins", stats.count("SortMergeJoinExec"))
+                .put("broadcastHashJoins", stats.count("BroadcastHashJoinExec"))
+                .put("shuffledHashJoins", stats.count("ShuffledHashJoinExec"));
         if (!stats.comet.isEmpty()) plan.set("cometOperators", stats.comet);
         if (!stats.gluten.isEmpty()) plan.set("glutenOperators", stats.gluten);
         result.set("scans", stats.scans);
         result.set("plan", plan);
         // Distribution and key order also work with vendor-specific names for sort nodes.
+        root = executed(root);
         var keys = root.outputOrdering();
         boolean ordered = keys.size() >= 2;
         for (int i = 0; ordered && i < 2; i++) {

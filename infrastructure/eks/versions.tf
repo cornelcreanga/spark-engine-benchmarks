@@ -19,7 +19,7 @@ provider "aws" {
     }
   }
   default_tags {
-    tags = merge(var.tags, { Project = "spark-engine-benchmarks", Environment = var.environment, ManagedBy = "terraform" })
+    tags = merge(var.tags, { Project = "lakehouse-benchmarks", Environment = var.environment, ManagedBy = "terraform" })
   }
 }
 

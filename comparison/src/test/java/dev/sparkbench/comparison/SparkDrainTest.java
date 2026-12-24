@@ -19,6 +19,68 @@ public final class SparkDrainTest {
     private static final CountDownLatch running = new CountDownLatch(1);
     private static final CountDownLatch release = new CountDownLatch(1);
 
+    private static void sparseLimit(SparkSession spark) throws Exception {
+        var statements =
+                Workload.render(
+                        Workload.registry(),
+                        object("wide_fields", "eventid"),
+                        object("map", object("name", "bench.events.fixture", "snapshot", 1)),
+                        java.util.List.of("Q54"),
+                        Workload.Dialect.SPARK);
+        assert statements.size() == 1 && label(statements.get(0)).equals("Q54-map-sparse");
+        String sql = statements.at("/0/sql").asText();
+        // Two matching suffixes per 65,536 rows. Neither suffix alone supplies 100 rows.
+        String input =
+                "(SELECT id AS eventtime, lpad(hex(id), 8, '0') AS eventid,"
+                        + " 'test' AS eventtype, 1 AS severity_id FROM range(0, 3604480, 1, 8)) e";
+        var frame = spark.sql(sql.replace("bench.events.fixture VERSION AS OF 1", input));
+        var rows = frame.collectAsList();
+        assert rows.size() == 100;
+        assert rows.stream().map(row -> row.getLong(0)).distinct().count() == 100;
+        for (var row : rows) {
+            long suffix = row.getLong(0) % 65536;
+            assert suffix == 0 || suffix == 1;
+            assert row.size() == 4 && row.getString(2).equals("test") && row.getInt(3) == 1;
+        }
+    }
+
+    private static void skewJoin(SparkSession spark) throws Exception {
+        var statements =
+                Workload.render(
+                        Workload.registry(true),
+                        object("wide_fields", "eventid"),
+                        object("map", object("name", "bench.events.fixture", "snapshot", 1)),
+                        java.util.List.of("Q88"),
+                        Workload.Dialect.SPARK);
+        assert statements.size() == 2;
+        var fields = java.util.List.of(
+                "cid", "sid", "cloud__provider", "cloud__region", "metadata__log_name",
+                "metadata__product__uid", "metadata__reporter__name", "device__interface_uid",
+                "device__region", "device__instance_uid", "device__vendor_name",
+                "device__container__image__uid", "device__container__image__name",
+                "actor__process__cpid");
+        StringBuilder input =
+                new StringBuilder("SELECT lower(lpad(hex(id), 2, '0')) AS eventid, 'test' AS eventtype");
+        for (String field : fields) input.append(", id AS ").append(field);
+        spark.sql(input + " FROM range(256)").createOrReplaceTempView("skew_fixture");
+        try {
+            for (var statement : statements) {
+                var sql = statement.required("sql").asText()
+                        .replace("bench.events.fixture VERSION AS OF 1", "skew_fixture");
+                var rows = spark.sql(sql).orderBy("eventid").collectAsList();
+                assert rows.size() == 256;
+                for (int i = 0; i < rows.size(); i++) {
+                    var row = rows.get(i);
+                    assert row.getString(0).equals(String.format("%02x", i));
+                    for (int j = 1; j <= fields.size(); j++) assert row.getLong(j) == i;
+                    assert row.getString(fields.size() + 1).equals(i < 51 ? "unknown" : "test");
+                }
+            }
+        } finally {
+            spark.catalog().dropTempView("skew_fixture");
+        }
+    }
+
     private static void busyExecutor(SparkSession spark) throws Exception {
         spark.udf()
                 .register(
@@ -76,6 +138,10 @@ public final class SparkDrainTest {
                         .getOrCreate()) {
             spark.sparkContext().setLogLevel("WARN");
             busyExecutor(spark);
+            sparseLimit(spark);
+            skewJoin(spark);
+            spark.conf().set("spark.sql.adaptive.enabled", "true");
+            skewJoin(spark);
             var joined =
                     SparkTiming.execute(
                             spark,
@@ -175,6 +241,9 @@ public final class SparkDrainTest {
             }
             assert result.path("rows").asLong() == 1000
                     && result.at("/plan/sortNodes").asInt() == 1;
+            assert result.at("/plan/finalAdaptivePlans").asInt() == 1;
+            assert result.at("/plan/shuffleExchanges").asInt() == 1;
+            assert result.at("/plan/coalescedReads").asInt() == 1;
             assert result.at("/taskMetrics/taskAttempts").asLong() > 0;
             assert result.path("taskCount").asLong()
                     == result.at("/taskMetrics/taskAttempts").asLong();

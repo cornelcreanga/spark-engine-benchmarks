@@ -1,6 +1,6 @@
-# Local Structured Streaming CDC benchmark
+# Lake Streaming
 
-This is the executable local smoke for the [CDC design](cdc-benchmark-proposal.md).
+This local Structured Streaming benchmark exercises the [CDC design](cdc-benchmark-proposal.md).
 It uses **OSS Spark 4.1.4, Iceberg 1.12.0, format v3 and merge-on-read deletion
 vectors**. A checkpointed Parquet file stream calls `foreachBatch(MERGE INTO)`.
 It does not use Kafka, a database log connector, Minikube or cloud services.

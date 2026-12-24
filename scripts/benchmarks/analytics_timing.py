@@ -7,7 +7,7 @@ from statistics import median
 
 def add_sampling_options(parser):
     parser.add_argument('--short-query-seconds', type=float,
-                        help='Extend cases below this initial median in seconds (S: 5, smoke: 0). Zero disables.')
+                        help='Extend cases below this initial median in seconds (S and M: 5, smoke: 0). Zero disables.')
     parser.add_argument('--short-repetitions', type=int, choices=range(2, 11),
                         help='Total measured runs for a short case (default 5, at least the baseline)')
 

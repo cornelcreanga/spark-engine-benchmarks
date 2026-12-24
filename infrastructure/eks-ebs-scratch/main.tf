@@ -47,7 +47,7 @@ provider "aws" {
   region              = var.region
   allowed_account_ids = [var.account_id]
   default_tags {
-    tags = { Project = "spark-engine-benchmarks", Cluster = var.cluster_name, Purpose = "ebs-shuffle-comparison", ManagedBy = "terraform" }
+    tags = { Project = "lakehouse-benchmarks", Cluster = var.cluster_name, Purpose = "ebs-shuffle-comparison", ManagedBy = "terraform" }
   }
 }
 locals {

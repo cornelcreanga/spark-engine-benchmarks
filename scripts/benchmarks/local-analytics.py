@@ -11,7 +11,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from analytics_pages import PAGE_IDS
-from analytics_tables import LAYOUTS
+from analytics_tables import LAYOUTS, LOCAL_SIZES
 from analytics_suites import SUITES, selection
 from analytics_timing import add_sampling_options, sampling_policy
 
@@ -26,8 +26,8 @@ COMET_SHA512 = ('53b6fefff731bdb5d5e95e7428197d3ff611153bfa9850432643a5872082f1e
 CONFIGS = ['base.properties', 'resources/default/common.properties', 'calibration/public-profile.json',
            'calibration/public-process-profile.json', 'workloads/ocsf-default.properties',
            'workloads/ocsf-10g-select.properties', 'workloads/ocsf-200g-select.properties',
-           'workloads/ocsf-analytics-v1.properties', 'workloads/ocsf-analytics-smoke.properties',
-           'workloads/ocsf-analytics-s.properties']
+           'workloads/ocsf-analytics-v1.properties',
+           *(f'workloads/ocsf-analytics-{size}.properties' for size in LOCAL_SIZES)]
 
 
 def stage_comet(runtime):
@@ -88,12 +88,13 @@ def stage(runtime, size):
         dest = runtime/'config'/name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT/'config'/name, dest)
-    for name in ('run-select.py', 'run-analytics.py', 'analytics_tables.py', 'analytics_queries.py',
-                 'analytics_reference.py', 'analytics_scaled.py', 'analytics_pages.py', 'analytics_planning.py', 'analytics_suites.py',
+    for name in ('run-select.py', 'run-analytics.py', 'analytics_tables.py', 'analytics_queries.py', 'analytics_extended.py',
+                 'analytics_reference.py', 'analytics_extended_reference.py', 'analytics_scaled.py',
+                 'analytics_pages.py', 'analytics_planning.py', 'analytics_suites.py',
                  'analytics_diagnostics.py', 'analytics_timing.py', 'analytics_storage.py', 'cdc_model.py', 'trino_pages.py', 'trino-select.py'):
         shutil.copyfile(ROOT/'scripts/benchmarks'/name, runtime/name)
     (runtime/'sql').mkdir()
-    for name in ('queries.json', 'powershell-hunt.json', 'regex-rules.json', 'analytics-v1.json'):
+    for name in ('queries.json', 'powershell-hunt.json', 'regex-rules.json', 'analytics-v1.json', 'analytics-extended.json'):
         shutil.copyfile(ROOT/'sql/select'/name, runtime/'sql'/name)
     (runtime/'local.properties').write_text(
         f'config.parent=config/base.properties\nconfig.workload=config/workloads/ocsf-analytics-{size}.properties\n'
@@ -128,19 +129,22 @@ def spark_settings(vectorized):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--size', choices=['smoke','s'], default='smoke')
+    parser.add_argument('--size', choices=LOCAL_SIZES, default='smoke',
+                        help='Source MAP size (smoke: 10,000 events, s: 50 GiB, m: 100 GiB)')
     parser.add_argument('--engine', choices=['oss','comet'], default='oss',
                         help='Use Comet for measured SELECTs on prepared inputs')
     parser.add_argument('--phase', choices=['all','generate','prepare','queries','export'], default='all')
     parser.add_argument('--skip-verification', action='store_true',
                         help='Prepare for a timing-only comparison without data verification scans')
+    parser.add_argument('--skip-sort-fingerprint', action='store_true',
+                        help='Skip full-row MAP hashes around the Iceberg sort during rotating preparation')
     parser.add_argument('--only-layout', choices=LAYOUTS[1:],
                         help='Retry the selected queries that use this temporary layout')
     parser.add_argument('--rotate-layouts', action='store_true',
                         help='Keep MAP and the six join tables. Validate and query temporary layouts one at a time.')
     parser.add_argument('--warmups', type=int, choices=[0,1], default=0)
     parser.add_argument('--repetitions', type=int, choices=range(1,11),
-                        help='Initial measured runs per case (S: 2, smoke: 1)')
+                        help='Initial measured runs per case (S and M: 2, smoke: 1)')
     add_sampling_options(parser)
     parser.add_argument('--query-ids', default='')
     parser.add_argument('--suite', action='append', choices=SUITES,
@@ -152,17 +156,19 @@ def main():
     parser.add_argument('--trino-page-index', action='store_true',
                         help='Also compare Q49–Q53 with Trino Parquet column indexes off and on')
     args = parser.parse_args()
+    scaled = args.size != 'smoke'
     if args.repetitions is None:
-        args.repetitions = 2 if args.size == 's' else 1
+        args.repetitions = 2 if scaled else 1
     try:
-        sampling = sampling_policy(args, args.size == 's')
+        sampling = sampling_policy(args, scaled)
         chosen = selection(args.suite, args.query_ids)
     except ValueError as exc:
         parser.error(str(exc))
     if args.phase in ('prepare', 'generate') and (args.suite or args.query_ids or args.trace_reads):
         parser.error('Query selections require --phase queries or --phase all')
-    scaled = args.size == 's'
     rotate = scaled or args.rotate_layouts
+    if args.skip_sort_fingerprint and (args.phase != 'prepare' or not rotate or args.skip_verification):
+        parser.error('--skip-sort-fingerprint requires rotating --phase prepare without --skip-verification')
     if args.skip_verification and args.phase != 'prepare':
         parser.error('--skip-verification applies to --phase prepare. Use export for a timing-only replay.')
     if args.phase == 'export' and (args.trace_reads or args.trino_page_index or chosen['diagnostics']):
@@ -174,7 +180,7 @@ def main():
             parser.error('--only-layout requires rotating layouts and --phase queries')
         from analytics_queries import restrict_layout, suite
         try:
-            chosen = restrict_layout(suite(ROOT/'sql/select'), chosen, args.only_layout)
+            chosen = restrict_layout(suite(ROOT/'sql/select', chosen['ids']), chosen, args.only_layout)
         except ValueError as exc:
             parser.error(str(exc))
     if rotate and (args.trace_reads or args.trino_page_index or chosen['diagnostics']):
@@ -237,6 +243,8 @@ def main():
         command.append('--trace-reads')
     if args.skip_verification:
         command.append('--skip-verification')
+    if args.skip_sort_fingerprint:
+        command.append('--skip-sort-fingerprint')
     if args.query_ids:
         command.extend(['--query-ids',args.query_ids])
     (dest/'plan.json').write_text(json.dumps(dict(engine=args.engine, image=IMAGE, config=opts, selection=chosen, sampling=sampling, size=args.size, cores=cores, memory=memory, heap=heap,

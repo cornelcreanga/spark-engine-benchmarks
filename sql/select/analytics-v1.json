@@ -83,7 +83,8 @@
     "description": "Count events and types by machine department.",
     "feature": "broadcast-inventory",
     "featureDescription": "Count events and types by machine department.",
-    "sql": "SELECT /*+ BROADCAST(m) */ m.department,e.eventtype,count(*) n FROM {table} e JOIN {inventory} m ON e.cid=m.cid AND e.sid=m.sid GROUP BY m.department,e.eventtype"
+    "defaultCase": "unhinted",
+    "sql": "SELECT m.department,e.eventtype,count(*) n FROM {table} e JOIN {inventory} m ON e.cid=m.cid AND e.sid=m.sid GROUP BY m.department,e.eventtype"
   },
   {
     "id": "Q24",
@@ -96,10 +97,11 @@
   {
     "id": "Q25",
     "name": "large-join",
-    "description": "Aggregate enrichment risk by tenant and classification with a merge join.",
+    "description": "Aggregate enrichment risk by tenant and classification after joining by event ID.",
     "feature": "large-join",
-    "featureDescription": "Aggregate enrichment risk by tenant and classification with a merge join.",
-    "sql": "SELECT /*+ MERGE(e,x) */ e.cid,x.classification,count(*) n,sum(x.risk_score) risk FROM {table} e JOIN {enrichment} x ON e.eventid=x.eventid GROUP BY e.cid,x.classification"
+    "featureDescription": "Aggregate enrichment risk by tenant and classification after joining by event ID.",
+    "defaultCase": "unhinted",
+    "sql": "SELECT e.cid,x.classification,count(*) n,sum(x.risk_score) risk FROM {table} e JOIN {enrichment} x ON e.eventid=x.eventid GROUP BY e.cid,x.classification"
   },
   {
     "id": "Q26",
@@ -107,7 +109,8 @@
     "description": "Join each enrichment to its classification peak on a hot key.",
     "feature": "skew-join",
     "featureDescription": "Join each enrichment to its classification peak on a hot key.",
-    "sql": "WITH peaks AS (SELECT classification,max(risk_score) peak FROM {enrichment} GROUP BY classification) SELECT /*+ MERGE(x,p) */ x.classification,count(*) n,sum(p.peak-x.risk_score) gap FROM {enrichment} x JOIN peaks p ON x.classification=p.classification GROUP BY x.classification"
+    "defaultCase": "unhinted",
+    "sql": "WITH peaks AS (SELECT classification,max(risk_score) peak FROM {enrichment} GROUP BY classification) SELECT x.classification,count(*) n,sum(p.peak-x.risk_score) gap FROM {enrichment} x JOIN peaks p ON x.classification=p.classification GROUP BY x.classification"
   },
   {
     "id": "Q27",
@@ -155,7 +158,8 @@
     "description": "Repeat Q25 using matching event ID bucket transforms.",
     "feature": "bucket-alignment",
     "featureDescription": "Repeat Q25 using matching event ID bucket transforms.",
-    "sql": "SELECT /*+ MERGE(e,x) */ e.cid,x.classification,count(*) n,sum(x.risk_score) risk FROM {aligned} e JOIN {enrichment} x ON e.eventid=x.eventid GROUP BY e.cid,x.classification"
+    "defaultCase": "unhinted",
+    "sql": "SELECT e.cid,x.classification,count(*) n,sum(x.risk_score) risk FROM {aligned} e JOIN {enrichment} x ON e.eventid=x.eventid GROUP BY e.cid,x.classification"
   },
   {
     "id": "Q33",
@@ -388,10 +392,11 @@
   {
     "id": "Q54",
     "name": "unordered-limit",
-    "description": "Return any 100 events for the same customer and projection as Q19.",
+    "description": "Return up to 100 events whose IDs end in 0000 or 0001 across all customers.",
     "feature": "unordered-limit",
-    "featureDescription": "Check how much input the scan can avoid when no ordering is required.",
-    "sql": "SELECT eventtime,eventid,eventtype,severity_id FROM {table} WHERE cid={customer} LIMIT 100"
+    "featureDescription": "Measure early termination when qualifying events are sparse across files.",
+    "defaultCase": "sparse",
+    "sql": "SELECT eventtime,eventid,eventtype,severity_id\nFROM {table}\nWHERE eventid LIKE '%0000' OR eventid LIKE '%0001'\nLIMIT 100"
   },
   {
     "id": "Q55",

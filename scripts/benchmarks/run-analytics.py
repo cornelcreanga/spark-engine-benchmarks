@@ -6,7 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-from analytics_tables import Tables, LAYOUTS
+from analytics_tables import Tables, LAYOUTS, LOCAL_SIZES
 from analytics_queries import Queries
 from analytics_timing import add_sampling_options, sampling_policy
 
@@ -42,6 +42,7 @@ class Experiment(Tables, Queries, shared.Experiment):
         self.save('manifest.json', dict(**self.versions, phase=args.phase, mode='local '+args.size,
                   engine=args.engine, comet='1.2.0' if args.engine=='comet' else None,
                   traceReads=args.trace_reads, rotateLayouts=self.rotating, warmups=args.warmups,
+                  skipSortFingerprint=args.skip_sort_fingerprint,
                   vectorization=self.spark.conf.get('spark.sql.iceberg.vectorization.enabled'),
                   repetitions=args.repetitions, sampling=args.sampling, compression='zstd', profiling=False))
 
@@ -115,7 +116,9 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--phase', choices=['generate','prepare','queries','all','export'], default='all')
     parser.add_argument('--skip-verification', action='store_true')
-    parser.add_argument('--size', choices=['s','smoke'], default='smoke')
+    parser.add_argument('--skip-sort-fingerprint', action='store_true')
+    parser.add_argument('--size', choices=LOCAL_SIZES, default='smoke',
+                        help='Source MAP size (smoke: 10,000 events, s: 50 GiB, m: 100 GiB)')
     parser.add_argument('--engine', choices=['oss','comet'], default='oss')
     parser.add_argument('--query-ids', default='')
     parser.add_argument('--suite', action='append')
@@ -124,12 +127,15 @@ def main():
     parser.add_argument('--rotate-layouts', action='store_true')
     parser.add_argument('--warmups', type=int, choices=[0,1], default=0)
     parser.add_argument('--repetitions', type=int, choices=range(1,11),
-                        help='Initial measured runs per case (S: 2, smoke: 1)')
+                        help='Initial measured runs per case (S and M: 2, smoke: 1)')
     add_sampling_options(parser)
     args = parser.parse_args()
+    if args.skip_sort_fingerprint and (args.phase != 'prepare' or not args.rotate_layouts or args.skip_verification):
+        parser.error('--skip-sort-fingerprint requires rotating --phase prepare without --skip-verification')
+    scaled = args.size != 'smoke'
     if args.repetitions is None:
-        args.repetitions = 2 if args.size == 's' else 1
-    args.sampling = sampling_policy(args, args.size == 's')
+        args.repetitions = 2 if scaled else 1
+    args.sampling = sampling_policy(args, scaled)
     args.reference_run = None
     experiment = Experiment(args)
     try:

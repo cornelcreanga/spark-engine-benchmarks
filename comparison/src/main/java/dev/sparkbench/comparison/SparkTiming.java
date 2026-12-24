@@ -64,6 +64,8 @@ public final class SparkTiming {
                 cache.put(key, "false");
             }
             String engine = request.required("engine").asText();
+            String aqe = spark.conf().get("spark.sql.adaptive.enabled");
+            require(aqe.equals(request.required("aqe").asText()), "Unexpected Spark AQE setting");
             if (engine.equals("gluten")) {
                 for (String key : Gluten.CACHE_KEYS) {
                     require(
@@ -87,7 +89,20 @@ public final class SparkTiming {
                             "vectorization",
                             spark.conf().get("spark.sql.iceberg.vectorization.enabled"),
                             "aqe",
-                            spark.conf().get("spark.sql.adaptive.enabled"),
+                            aqe,
+                            "shufflePartitions",
+                            spark.conf().get("spark.sql.shuffle.partitions"),
+                            "autoBroadcastJoinThreshold",
+                            spark.conf().get("spark.sql.autoBroadcastJoinThreshold"),
+                            "adaptiveBroadcastThreshold",
+                            spark.conf().getOption("spark.sql.adaptive.autoBroadcastJoinThreshold")
+                                    .getOrElse(() -> spark.conf().get("spark.sql.autoBroadcastJoinThreshold")),
+                            "skewThresholdBytes",
+                            spark.conf().get("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes"),
+                            "jvm",
+                            System.getProperty("java.runtime.version"),
+                            "scala",
+                            scala.util.Properties.versionNumberString(),
                             "ansi",
                             spark.conf().get("spark.sql.ansi.enabled"),
                             "consumer",
@@ -154,6 +169,29 @@ public final class SparkTiming {
     }
 
     static ObjectNode execute(
+            SparkSession spark, JsonNode statement, int rep, String engine, Path output)
+            throws Exception {
+        String key = switch (statement.required("query").asText()) {
+            case "Q66" -> "spark.sql.optimizer.dynamicPartitionPruning.enabled";
+            case "Q67" -> "spark.sql.optimizer.runtime.bloomFilter.enabled";
+            default -> null;
+        };
+        String name = statement.required("case").asText();
+        if (key == null || name.endsWith("-literal"))
+            return measure(spark, statement, rep, engine, output);
+        String previous = spark.conf().get(key);
+        boolean enabled = !name.endsWith("-off");
+        spark.conf().set(key, Boolean.toString(enabled));
+        try {
+            ObjectNode result = measure(spark, statement, rep, engine, output);
+            result.putObject("optimizerSettings").put(key, enabled);
+            return result;
+        } finally {
+            spark.conf().set(key, previous);
+        }
+    }
+
+    private static ObjectNode measure(
             SparkSession spark, JsonNode statement, int rep, String engine, Path output)
             throws Exception {
         String name = label(statement) + "-" + rep;
@@ -239,7 +277,12 @@ public final class SparkTiming {
         try {
             SparkPlan plan = frame.queryExecution().executedPlan();
             SparkEvidence.collect(plan, result);
-            if (rep == 1 && !engine.equals("quanton"))
+            if (query.equals("Q66") || query.equals("Q67")) {
+                String text = SparkEvidence.executed(plan).toString().toLowerCase(java.util.Locale.ROOT);
+                result.put("dynamicPruningInPlan", text.contains("dynamicpruning"));
+                result.put("runtimeBloomFilterInPlan", text.contains("bloom_filter"));
+            }
+            if (!engine.equals("quanton"))
                 Files.writeString(output.resolve(name + ".plan.txt"), plan.toString());
             SparkEvidence.phases(frame.queryExecution(), result, tasks, elapsed);
         } catch (RuntimeException | LinkageError e) {

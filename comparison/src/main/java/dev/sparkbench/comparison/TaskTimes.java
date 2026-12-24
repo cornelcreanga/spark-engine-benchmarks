@@ -103,7 +103,7 @@ final class TaskTimes {
     }
 
     /** Compare successful tasks only with their peers in the same stage attempt. */
-    private static void stage(ObjectNode row, String id, List<Double> sorted) {
+    static void stage(ObjectNode row, String id, List<Double> sorted) {
         int n = sorted.size();
         if (n == 0) return;
         double median = (sorted.get((n - 1) / 2) + sorted.get(n / 2)) / 2;

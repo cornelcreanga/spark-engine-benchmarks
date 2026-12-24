@@ -7,7 +7,7 @@ import java.util.List;
 /** Offline checks. Planning must work without the native library on the launcher's classpath. */
 final class GlutenTest {
     static void run(Path root) throws Exception {
-        var resources = new Manifests("trial", "bench", "run");
+        var resources = new Manifests("trial", "bench", "run", 7);
         var app = resources.spark("gluten");
         var spec = app.required("spec");
         var conf = spec.required("sparkConf");

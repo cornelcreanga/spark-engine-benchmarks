@@ -90,10 +90,24 @@ final class Minikube implements AutoCloseable {
             if (mount.path("Destination").asText().equals(Manifests.MOUNT)
                     && mount.path("Type").asText().equals("bind")
                     && mount.path("RW").asBoolean()
-                    && Path.of(mount.required("Source").asText()).toRealPath().equals(root))
+                    && matchesInput(
+                            Path.of(mount.required("Source").asText()),
+                            root,
+                            "Mac OS X".equals(System.getProperty("os.name"))))
                 mounted = true;
         }
         require(mounted, "Minikube input mount does not match the export");
+    }
+
+    static boolean matchesInput(Path source, Path root, boolean macOS) throws IOException {
+        // Docker Desktop reports the original host path, even after a checkout rename.
+        // Resolve aliases on the Mac before comparing against the canonical export root.
+        Path prefix = Path.of("/host_mnt");
+        if (macOS && source.startsWith(prefix)) {
+            Path host = Path.of("/").resolve(prefix.relativize(source));
+            return host.equals(root) || (Files.exists(host) && host.toRealPath().equals(root));
+        }
+        return source.toRealPath().equals(root);
     }
 
     String node() {
@@ -115,7 +129,9 @@ final class Minikube implements AutoCloseable {
     }
 
     private synchronized void create(JsonNode item) throws Exception {
-        kubectl(item.toString(), "create", "-f", "-");
+        JsonNode submitted = "Secret".equals(item.path("kind").asText())
+                ? LakeserveCluster.credentials(item) : item;
+        kubectl(submitted.toString(), "create", "-f", "-");
         owned.push(item);
     }
 
@@ -150,7 +166,7 @@ final class Minikube implements AutoCloseable {
         if (failure != null) throw failure;
     }
 
-    private void evidence(String pod, Path out) throws Exception {
+    private void evidence(String pod, Path out, boolean quanton) throws Exception {
         List<String> digests = new ArrayList<>();
         for (JsonNode container : get("pod", pod).at("/status/containerStatuses")) {
             if (container.path("name").asText().equals("spark-kubernetes-driver")) {
@@ -159,9 +175,13 @@ final class Minikube implements AutoCloseable {
             }
         }
         write(out.resolve("image.json"), object("digests", digests));
-        String logs =
-                kubectl(null, "logs", pod, "-c", "spark-kubernetes-driver")
-                        .toLowerCase(Locale.ROOT);
+        String logs = kubectl(null, "logs", pod, "-c", "spark-kubernetes-driver");
+        if (quanton) {
+            var errors = FailureDetails.quantonTaskErrors(logs);
+            if (!errors.path("failures").isEmpty())
+                write(out.resolve("quanton-task-errors.json"), errors);
+        }
+        logs = logs.toLowerCase(Locale.ROOT);
         var markers = object();
         for (String word : List.of("comet", "gluten", "quanton", "velox", "fallback"))
             markers.put(word, Pattern.compile(word).matcher(logs).results().count());
@@ -209,7 +229,7 @@ final class Minikube implements AutoCloseable {
                     app.at("/status/applicationState/state").asText().toUpperCase(Locale.ROOT);
             if (phase.equals("COMPLETED")) {
                 require(pod.equals(driver), "Missing Spark driver");
-                evidence(pod, out);
+                evidence(pod, out, licensed);
                 return;
             }
             require(
@@ -282,6 +302,10 @@ final class Minikube implements AutoCloseable {
                             .matcher(tail);
             while (match.find() && types.size() < 12) types.add(match.group(1));
             details.set("exceptionTypes", JSON.valueToTree(types));
+            if (role.equals("driver")) {
+                var errors = FailureDetails.quantonTaskErrors(tail);
+                if (!errors.path("failures").isEmpty()) details.set("quantonTaskErrors", errors);
+            }
         } catch (Exception unavailable) {
             details.put("captureError", unavailable.getClass().getName());
         }
@@ -293,10 +317,16 @@ final class Minikube implements AutoCloseable {
             waitSpark(manifest, out);
             return;
         }
+        Set<String> servers = new HashSet<>();
+        boolean lakeserve = manifest.at("/items/0/kind").asText().equals("Secret");
         for (JsonNode item : manifest.required("items")) {
             create(item);
-            if (item.get("kind").asText().equals("Pod")
-                    && item.at("/metadata/labels/benchmark-role").asText().equals("client"))
+            if (!item.get("kind").asText().equals("Pod")) continue;
+            String role = item.at("/metadata/labels/benchmark-role").asText();
+            if (!role.equals("client"))
+                require(servers.add(role), "Duplicate server role");
+            // The Lakeserve client runs last and may finish before a Ready watch starts.
+            if (role.equals("client") && !lakeserve)
                 kubectl(
                         null,
                         "wait",
@@ -307,29 +337,43 @@ final class Minikube implements AutoCloseable {
         long start = System.nanoTime();
         while (System.nanoTime() - start < Duration.ofHours(4).toNanos()) {
             Map<String, String> phases = new HashMap<>();
-            for (JsonNode pod :
-                    get("pods", "-l", "app=" + manifest.at("/items/0/metadata/labels/app").asText())
-                            .required("items"))
+            JsonNode pods = get("pods", "-l", "app=" + manifest.at("/items/0/metadata/labels/app").asText())
+                            .required("items");
+            for (JsonNode pod : pods)
                 require(
                         phases.put(
                                         pod.at("/metadata/labels/benchmark-role").asText(),
                                         pod.at("/status/phase").asText())
                                 == null,
-                        "Duplicate Trino role");
+                        "Duplicate engine role");
             require(
-                    phases.keySet().equals(Set.of("coordinator", "worker", "client")),
-                    "Unexpected Trino pods");
-            for (String role : List.of("coordinator", "worker"))
+                    phases.size() == servers.size() + 1
+                            && phases.containsKey("client") && phases.keySet().containsAll(servers),
+                    "Unexpected engine pods");
+            for (String role : servers)
                 require(
                         !Set.of("Failed", "Succeeded", "Unknown").contains(phases.get(role)),
-                        "Trino server terminated");
-            if (phases.get("client").equals("Succeeded")) return;
+                        "Engine server terminated");
+            if (phases.get("client").equals("Succeeded")) {
+                var roles = object();
+                for (JsonNode pod : pods) {
+                    String role = pod.at("/metadata/labels/benchmark-role").asText();
+                    String image = pod.at("/status/containerStatuses/0/imageID").asText()
+                            .replaceFirst("^.*@", "");
+                    var observed = roles.putObject(role);
+                    if (image.matches("sha256:[0-9a-f]{64}")) observed.put("digest", image);
+                    observed.set("resources", pod.at("/spec/containers/0/resources"));
+                }
+                write(out.resolve("pod-resources.json"), roles);
+                if (lakeserve) LakeserveCluster.checkPods(manifest, roles);
+                return;
+            }
             require(
                     !Set.of("Failed", "Unknown").contains(phases.get("client")),
-                    "Trino client failed");
+                    "Engine client failed");
             Thread.sleep(5000);
         }
-        throw new TimeoutException("Trino job exceeded four hours");
+        throw new TimeoutException("Engine job exceeded four hours");
     }
 
     void requireIdleNamespace() throws Exception {

@@ -2,7 +2,6 @@ package dev.sparkbench.comparison;
 
 import static dev.sparkbench.comparison.FilesJson.require;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -45,6 +44,33 @@ final class TrinoSql {
                                 + " -> concat(json_format(CAST(k AS"
                                 + " JSON)),':',coalesce(json_format(CAST(element_at(attributes,k)"
                                 + " AS JSON)),'null'))),','),'}') END");
+            case "Q74" ->
+                    sql.replace("count(DISTINCT sid, file__path)",
+                            "count(DISTINCT ROW(sid,file__path)) FILTER (WHERE sid IS NOT NULL AND file__path IS NOT NULL)");
+            case "Q75" ->
+                    sql.contains("LEFT SEMI JOIN")
+                            ? "SELECT eventid,cid,sid,eventtime FROM {table} WHERE eventid IN"
+                                + " (SELECT k FROM UNNEST(ARRAY[{event_ids}]) AS keys(k))"
+                            : sql;
+            case "Q77" ->
+                    sql.replace("LATERAL VIEW explode({categories}) c AS category",
+                                "CROSS JOIN UNNEST({categories}) AS c(category)")
+                       .replace("LATERAL VIEW explode({headers}) a AS h",
+                                "CROSS JOIN UNNEST({headers}) AS h(name,value)");
+            case "Q78" ->
+                    sql.replace("get_json_object(", "json_extract_scalar(")
+                       .replace("try_element_at(", "element_at(");
+            case "Q79" ->
+                    sql.contains("percentile_approx")
+                            ? "SELECT approx_percentile(http_response__latency,CAST(50 AS DOUBLE)/100) p50,"
+                                + " approx_percentile(http_response__latency,CAST(95 AS DOUBLE)/100) p95"
+                                + " FROM {table} WHERE eventtype='http_activity'"
+                            : "WITH ordered AS (SELECT CAST(http_response__latency AS DOUBLE) v,"
+                                + " row_number() OVER (ORDER BY http_response__latency)-1 i,"
+                                + " count(*) OVER ()-1 n FROM {table} WHERE eventtype='http_activity'"
+                                + " AND http_response__latency IS NOT NULL) SELECT "
+                                + interpolated(50) + " AS p50," + interpolated(95) + " AS p95 FROM ordered";
+            case "Q87" -> sql.replace("DECIMAL(28, 4)", "DECIMAL(28, 10)");
             default ->
                     sql.replaceAll("/\\*\\+ [^*]*\\*/", "")
                             .replaceAll("INTERVAL (\\d+) (MINUTE|SECOND)S?\\b", "INTERVAL '$1' $2")
@@ -53,60 +79,16 @@ final class TrinoSql {
         };
     }
 
-    private static boolean word(char c) {
-        return Character.isLetterOrDigit(c) || c == '_';
-    }
-
-    private static List<String> tokens(String sql) {
-        List<String> result = new ArrayList<>();
-        int i = 0;
-        while (i < sql.length()) {
-            int start = i;
-            char c = sql.charAt(i++);
-            if (Character.isWhitespace(c)) continue;
-            if (word(c)) {
-                while (i < sql.length() && word(sql.charAt(i))) i++;
-            } else if (c == '\'' || c == '`') {
-                StringBuilder value = new StringBuilder();
-                while (true) {
-                    require(i < sql.length(), "Unterminated string");
-                    char next = sql.charAt(i++);
-                    if (next == c) {
-                        if (i == sql.length() || sql.charAt(i) != c) break;
-                        i++;
-                    } else if (next == '\\' && c == '\'') {
-                        char escape = sql.charAt(i++);
-                        next =
-                                switch (escape) {
-                                    case 'n' -> '\n';
-                                    case 'r' -> '\r';
-                                    case 't' -> '\t';
-                                    case 'b' -> '\b';
-                                    case '0' -> '\0';
-                                    case 'Z' -> 26;
-                                    default -> escape;
-                                };
-                    }
-                    value.append(next);
-                }
-                String quote = c == '\'' ? "'" : "\"";
-                result.add(quote + value.toString().replace(quote, quote + quote) + quote);
-                continue;
-            } else if (i < sql.length()
-                    && List.of("->", ">=", "<=", "<>", "!=").contains(sql.substring(start, i + 1)))
-                i++;
-            result.add(sql.substring(start, i));
-        }
-        require(
-                !result.isEmpty()
-                        && List.of("SELECT", "WITH").contains(result.get(0))
-                        && !result.contains(";"),
-                "Expected one SELECT/WITH");
-        return result;
+    // Interpolate the two adjacent ranks without materializing a single large array.
+    private static String interpolated(int percentile) {
+        String offset = "(n * " + percentile + ")";
+        return "max(CASE WHEN i = " + offset + " / 100 THEN v * (100 - mod(" + offset
+                + ",100)) END) / 100 + max(CASE WHEN i = (" + offset
+                + " + 99) / 100 THEN v * mod(" + offset + ",100) END) / 100";
     }
 
     static String translate(String sql, Map<String, String> pins) {
-        List<String> tokens = tokens(sql);
+        List<String> tokens = SqlTokens.tokens(sql, "\"");
         int versions = 0;
         for (int i = 0; i < tokens.size(); i++) {
             if (tokens.get(i).equals("VERSION")) {

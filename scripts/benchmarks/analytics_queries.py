@@ -8,7 +8,8 @@ from itertools import count, islice
 
 from analytics_pages import PAGE_IDS, distributed_pages, inspect_pages, page_parameters, point_candidates, select_pages
 from analytics_planning import THRESHOLDS, policy_columns, union_panel, union_sql
-from analytics_suites import SUITES, selection
+from analytics_suites import ALL_IDS, EXTRA, SUITES, selection
+from analytics_extended import calibrate, filter_settings
 from analytics_timing import (case_medians, phase_intervals, repetition_target, timing_breakdown,
                               write_medians)
 from analytics_diagnostics import (nested_cases, page_geometry, physical_evidence, selective_cases,
@@ -16,12 +17,16 @@ from analytics_diagnostics import (nested_cases, page_geometry, physical_evidenc
 from analytics_tables import HTTP, LAYOUTS, mixed_variant
 
 
-def suite(folder):
+def suite(folder, requested=()):
     queries = []
     for path in ('queries.json','analytics-v1.json'):
         queries.extend(json.loads((folder/path).read_text()))
     if tuple(q['id'] for q in queries) != SUITES['full']:
         raise ValueError('Query registry must match the full suite in ID order')
+    if set(requested).intersection(EXTRA):
+        queries.extend(json.loads((folder/'analytics-extended.json').read_text()))
+        if tuple(q['id'] for q in queries) != ALL_IDS:
+            raise ValueError('Unexpected extended query registry')
     for query in queries:
         if 'analyticsPredicate' in query:
             query['sql'] += ' AND ' + query.pop('analyticsPredicate')
@@ -104,8 +109,8 @@ class Queries:
     distributed = False
 
     def selected(self):
-        queries = suite(self.assets)
         self.choice = selection(getattr(self.args, 'suite', None), self.args.query_ids)
+        queries = suite(self.assets, self.choice['ids'])
         only = getattr(self.args, 'only_layout', None)
         if only:
             if not self.rotating:
@@ -117,6 +122,13 @@ class Queries:
 
     def calibration(self, queries, state):
         exporting = getattr(self.args, 'phase', None) == 'export'
+        if all(q['id'] in EXTRA for q in queries):
+            # Avoid unrelated payload, regex and late-filter scans on large MAP inputs.
+            params = dict(self.views, wide_fields=self.scalar_fields() +
+                          ',ocsf_typed_map_digest(eventtype,attributes) AS attributes')
+            calibrate(self, params, self.choice['ids'])
+            self.save('parameters.json',params)
+            return params
         if exporting:
             self.powershell_hunt = json.loads((self.assets/'powershell-hunt.json').read_text())
         else:
@@ -195,6 +207,8 @@ class Queries:
                 self.point_stats = {tier:point_candidates(groups, partitions, point)
                                     for tier,point in params['points'].items()}
                 self.save('point-selection.json', dict(points=params['points'], stages=self.point_stats))
+        if set(self.choice['ids']).intersection(EXTRA):
+            calibrate(self, params, self.choice['ids'])
         self.save('parameters.json',params)
         return params
 
@@ -244,9 +258,12 @@ class Queries:
                 if trace:
                     trace.begin()
                 try:
-                    (frame, output, collected), record = self.measured(
-                        label, execute, query=qid, table=layout, case=case, warmup=rep==0,
-                        repetition=rep, return_record=True)
+                    reader = self.reader if self.args.engine == 'comet' else self.spark
+                    with filter_settings(reader, qid, case) as settings:
+                        details.update(settings)
+                        (frame, output, collected), record = self.measured(
+                            label, execute, query=qid, table=layout, case=case, warmup=rep==0,
+                            repetition=rep, return_record=True)
                 finally:
                     if trace:
                         ranges = json.loads(trace.finish())
@@ -259,10 +276,13 @@ class Queries:
                 timing = timing_breakdown(record['wallSeconds'], record['taskMetrics'], intervals)
                 physical = execution.executedPlan()
                 plan = physical.toString()
+                if qid in ('Q66','Q67'):
+                    details.update(dynamicPruningInPlan='dynamicpruning' in plan.lower(),
+                                   runtimeBloomFilterInPlan='bloom_filter' in plan.lower())
                 scans, operators = physical_evidence(physical)
                 (self.root/(label+'.plan.txt')).write_text(plan)
                 self.save(label+'-output.json',output)
-                if case == 'base':
+                if case == 'base' and qid not in EXTRA:
                     feature = features[qid]
                     self.shared.check_late_filter_output(feature, output, self.late_filter)
                     self.shared.check_powershell_hunt(feature, output, self.powershell_selection)
@@ -278,7 +298,8 @@ class Queries:
                 times.append(record['wallSeconds'])
                 if rep == repetition_target(policy, times):
                     break
-        self.save('powershell-hunt-selection.json',self.powershell_selection)
+        if hasattr(self, 'powershell_selection'):
+            self.save('powershell-hunt-selection.json',self.powershell_selection)
         self.report(state, summary)
 
     def rotating_workload(self, queries, params, reference, state):
@@ -307,6 +328,8 @@ class Queries:
                 layout = {'Q26':'enrichment', 'Q28':'versions', 'Q32':'aligned'}.get(qid, layout)
                 text = self.shared.render_query_sql(dict(query,sql=template),rendered)
                 details = reference.evidence.get((qid,case), hits.get(qid,{}))
+                if 'panel' in query:
+                    details = dict(rendered.get('evidence', {}), sqlBytes=len(text.encode()))
                 if 'points' in query:
                     tier, stage = case.split('-')
                     details = dict(params['points'][tier], **self.point_stats[tier][stage])
@@ -387,7 +410,11 @@ def layout_fields(layout, params, shared):
 def cases(query, params, shared):
     for layout in query.get('layouts',['map']):
         values = layout_fields(layout,params,shared)
-        if query['id'] == 'Q62':
+        if 'panel' in query:
+            for entry in params[query['panel']]:
+                for name, sql in {'base':query['sql'], **query['variants']}.items():
+                    yield layout, entry['label']+'-'+name, sql, dict(values, **entry)
+        elif query['id'] == 'Q62':
             for name in ('compact', 'expanded'):
                 yield layout, name, query['sql'], dict(values, policy_columns=policy_columns(name == 'expanded'))
         elif 'branchCounts' in query:
@@ -409,7 +436,7 @@ def cases(query, params, shared):
                 fields = values['wide_fields'] if width == 'all' else ','.join(values['wide_fields'].split(',')[:width])
                 yield layout, str(width), query['sql'], dict(values,projection=fields)
         else:
-            yield layout, 'base', query['sql'], values
+            yield layout, query.get('defaultCase', 'base'), query['sql'], values
             for name, sql in query.get('variants',{}).items():
                 yield layout, name, sql, values
             for name, suffix in query.get('suffixes',{}).items():

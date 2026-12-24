@@ -11,6 +11,7 @@ HTTP = {
     'categories': ('http_request.url.categories', 'array<string>'),
     'headers': ('http_request.http_headers', 'array<struct<name:string,value:string>>'),
 }
+LOCAL_SIZES = ('smoke', 's', 'm')
 LAYOUTS = ('map', 'nested', 'variant', 'mixed')
 NAMES = dict(nested='events_nested', variant='events_variant', mixed='events_mixed',
              inventory='machine_inventory', history='machine_inventory_history',
@@ -170,6 +171,12 @@ class Tables:
             raise ValueError('Temporary representations require the local rotating runner')
         if shutil.disk_usage(self.root).free < state['tables']['map']['stats']['bytes'] * 2:
             raise RuntimeError('Insufficient free space for a derived layout and Spark scratch files')
+        # A layout conversion still needs a reference. Compute it once from the
+        # pinned sorted MAP only if this run actually requests a derived layout.
+        if state.get('sortFingerprint') == 'skipped' and 'inputFingerprint' not in state:
+            state['inputFingerprint'] = self.logical_digest('map', self.views['map'])
+            self.save('sorted-map-fingerprint.json', dict(
+                snapshot=state['tables']['map']['snapshot'], fingerprint=state['inputFingerprint']))
         name = self.table_name(key)+'_tmp_'+uuid4().hex
         attrs = ('ocsf_typed_attributes(eventtype,attributes) AS attributes' if key == 'variant'
                  else project_http(key == 'mixed'))
@@ -276,12 +283,15 @@ class Tables:
                      else project_http(key == 'mixed'))
             create(key, f'SELECT {scalar},{attrs} FROM {events}', spec)
         skip = getattr(self.args, 'skip_verification', False)
-        if not skip:
+        skip_hash = getattr(self.args, 'skip_sort_fingerprint', False)
+        if skip_hash:
+            state['sortFingerprint'] = 'skipped'
+        if not skip and not skip_hash:
             state['inputFingerprint'] = self.logical_digest('map', events)
             state['logicalFingerprints'] = {}
         for key in layouts:
             self.sort_events(key, state['tables'][key])
-            if not skip:
+            if not skip and not skip_hash:
                 digest = self.logical_digest(key, self.views[key])
                 if digest != state['inputFingerprint']:
                     raise RuntimeError('Logical event mismatch for '+key)

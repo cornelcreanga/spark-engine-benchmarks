@@ -19,11 +19,11 @@ from analytics_planning import EVENT_TYPES, union_panel
 from analytics_diagnostics import coverage, density_filters, page_geometry, physical_evidence, sweep_ranges, trace_summary
 from analytics_suites import SUITES, selection
 from analytics_timing import (case_medians, repetition_target, sampling_policy, timing_breakdown)
-from analytics_scaled import reference_case
+from analytics_scaled import SPARSE_EVENTS, ScaleReference, reference_case
 from analytics_queries import Queries, cases, domain_lists, filename_selection, join_evidence, restrict_layout, suite
 from analytics_reference import (Reference, above_mean_traffic, boolean_matches, check_estimates, fingerprint,
                                  machine_activity, network_neighbors, peak, risk_report, running_traffic, time_peak,
-                                 union_report)
+                                 sparse_events, union_report)
 from analytics_tables import LAYOUTS, Tables, VERSION, NAMES, check_populations
 from trino_pages import COUNTER, check_pair, scan_metrics, trino
 
@@ -45,6 +45,89 @@ def case_parameters():
 
 
 class AnalyticsTest(unittest.TestCase):
+    def test_local_scaled_generation(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location('local_analytics', SCRIPTS/'local-analytics.py')
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+        for size, gib, phase in [('s', 50, 'generate'), ('m', 100, 'generate'), ('m', 100, 'prepare')]:
+            with self.subTest(size=size, phase=phase), TemporaryDirectory(dir=ROOT/'build') as temp:
+                root = Path(temp)/'fixture'
+                argv = ['local-analytics.py', '--size', size, '--phase', phase, '--output', str(root)]
+                if phase == 'prepare':
+                    root.mkdir()
+                    (root/'generated.json').write_text('{}')
+                    argv.append('--skip-sort-fingerprint')
+                def complete(command, **kwargs):
+                    next(root.glob('run-*')).joinpath('status.json').write_text('{"status":"success"}')
+                with (patch.object(sys, 'argv', argv),
+                      patch.object(launcher, 'stage_jars', side_effect=lambda runtime: runtime.mkdir()),
+                      patch.object(launcher.subprocess, 'check_output', return_value=''),
+                      patch.object(launcher.subprocess, 'run', side_effect=complete) as run):
+                    launcher.main()
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index('--size')+1], size)
+                self.assertIn('--rotate-layouts', command)
+                self.assertEqual('--skip-sort-fingerprint' in command, phase == 'prepare')
+                self.assertIn('spark.task.cpus=2', command)
+                self.assertIn('spark.sql.shuffle.partitions=100', command)
+                folder = next(root.glob('run-*'))
+                plan = json.loads((folder/'plan.json').read_text())
+                self.assertEqual((plan['size'], plan['cores'], plan['memory'], plan['heap']),
+                                 (size, 8, '18g', '14g'))
+                self.assertEqual(plan['sampling']['minRepetitions'], 2)
+                runtime = folder/'runtime'
+                workload = f'config/workloads/ocsf-analytics-{size}.properties'
+                self.assertIn('config.workload='+workload, (runtime/'local.properties').read_text().splitlines())
+                values = (runtime/workload).read_text().splitlines()
+                self.assertIn('config.parent=ocsf-analytics-v1.properties', values)
+                self.assertIn(f'dataset.targetBytes={gib * 1024**3}', values)
+                self.assertIn(f'catalog.namespace=analytics_{size}_v1', values)
+
+    def test_skip_sort_fingerprint_scope(self):
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('local_analytics', SCRIPTS/'local-analytics.py')
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+        for args in [['--phase', 'prepare'], ['--size', 'm', '--phase', 'queries'],
+                     ['--size', 's', '--phase', 'prepare', '--skip-verification']]:
+            argv = ['local-analytics.py', '--output', 'build/test', '--skip-sort-fingerprint', *args]
+            with (self.subTest(args=args), patch.object(sys, 'argv', argv),
+                  patch('argparse.ArgumentParser.error', side_effect=SystemExit) as error,
+                  self.assertRaises(SystemExit)):
+                launcher.main()
+            self.assertIn('skip-sort-fingerprint requires', error.call_args.args[0])
+
+    def test_rotating_layouts_still_check_logical_content(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, call
+        app = Tables()
+        app.rotating = True
+        app.map = 'bench.ns.events_map'
+        app.views = {'map': 'bench.ns.events_map VERSION AS OF 2'}
+        app.spark = Mock()
+        app.spark.conf.get.return_value = 'hadoop'
+        app.c = Mock()
+        app.scalar_fields = Mock(return_value='eventtype')
+        app.current = Mock(return_value=3)
+        app.stats = Mock(return_value={'bytes': 1})
+        app.sql, app.write_layout, app.verify_order, app.save = Mock(), Mock(), Mock(), Mock()
+        app.logical_digest = Mock(side_effect=['same', 'same', 'different'])
+        state = dict(sortFingerprint='skipped', partitioning='bucket(2,cid)',
+                     tables=dict(map=dict(snapshot=2, stats=dict(bytes=1))))
+        with TemporaryDirectory() as temp:
+            app.root = Path(temp)
+            with app.temporary_layout('nested', state) as view:
+                self.assertIn('VERSION AS OF 3', view)
+            with self.assertRaisesRegex(RuntimeError, 'Temporary layout differs'):
+                with app.temporary_layout('mixed', state):
+                    self.fail('Invalid layout was exposed to queries')
+        self.assertEqual(app.logical_digest.call_args_list.count(call('map', app.views['map'])), 1)
+        self.assertEqual(app.logical_digest.call_count, 3)
+        self.assertEqual(app.verify_order.call_count, 2)
+
     def test_local_query_memory(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
@@ -53,8 +136,10 @@ class AnalyticsTest(unittest.TestCase):
         launcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(launcher)
         for size,engine,limit,heap,offheap in [('s','comet','18g','6g','8g'), ('s','oss','18g','14g','0g'),
+                                                ('m','comet','18g','6g','8g'), ('m','oss','18g','14g','0g'),
                                                 ('smoke','comet','12g','5g','3g'), ('smoke','oss','12g','8g','0g')]:
             with self.subTest(size=size,engine=engine), TemporaryDirectory() as temp:
+                temp = Path(temp).resolve()
                 root = Path(temp)/'build'/'fixture'
                 root.mkdir(parents=True)
                 (root/'prepared.json').write_text('{}')
@@ -274,7 +359,7 @@ class AnalyticsTest(unittest.TestCase):
     def test_reject_invalid_selection(self):
         runner = Queries()
         runner.assets = ASSETS
-        for ids in ('Q00', 'Q40,Q40', 'Q64', 'Q35,'):
+        for ids in ('Q00', 'Q40,Q40', 'Q89', 'Q35,'):
             runner.args = SimpleNamespace(query_ids=ids)
             with self.assertRaises(ValueError):
                 runner.selected()
@@ -484,17 +569,50 @@ class AnalyticsTest(unittest.TestCase):
         self.assertEqual(out[61,'except'],{('t','c')})
         self.assertCountEqual(out[61,'except-all'],[('t','a'),('t','c')])
 
+    def test_join_strategy_is_chosen_by_engine(self):
+        joins = {'Q23', 'Q25', 'Q26', 'Q32'}
+        templates = {q['id']: q for q in suite(ASSETS) if q['id'] in joins}
+        self.assertEqual(set(templates), joins)
+        for query in templates.values():
+            (_, case, template, _), = cases(query, case_parameters(), shared)
+            self.assertEqual(case, 'unhinted')
+            self.assertNotIn('/*+', template)
+        self.assertEqual(templates['Q25']['sql'].replace('{table}', '{aligned}'),
+                         templates['Q32']['sql'])
+
+    def test_sparse_limit_is_the_only_q54_case(self):
+        query = next(q for q in suite(ASSETS) if q['id'] == 'Q54')
+        (layout, case, template, params), = cases(query, case_parameters(), shared)
+        self.assertEqual((layout, case), ('map', 'sparse'))
+        sql = template.format(**params)
+        self.assertNotIn('ORDER BY', sql.upper())
+        self.assertTrue(sql.endswith('LIMIT 100'))
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE map(cid,eventtime,eventid,eventtype,severity_id)')
+            events = [SimpleNamespace(cid='a' if i % 2 else 'b', eventtime=i, eventid=key,
+                                      eventtype='http_activity', severity_id=3)
+                      for i, key in enumerate(['a0000', 'b0001', 'c0002', '0001d', '000'])]
+            db.executemany('INSERT INTO map VALUES (?,?,?,?,?)',
+                           [(e.cid, e.eventtime, e.eventid, e.eventtype, e.severity_id) for e in events])
+            rows = db.execute(sql).fetchall()
+            self.assertEqual({r[1] for r in rows}, {'a0000', 'b0001'})
+            self.assertEqual(sparse_events(events), set(rows))
+            ref = ScaleReference.__new__(ScaleReference)
+            ref.source = 'map'
+            ref.app = SimpleNamespace(shared=shared, sql=lambda text: SimpleNamespace(
+                collect=lambda: db.execute(text).fetchall()))
+            ref.eligible = db.execute(f'SELECT count(*) FROM map WHERE {SPARSE_EVENTS}').fetchone()[0]
+            self.assertEqual(ref.check('Q54',case,None,{},rows)['validatedRows'], 2)
+            with self.assertRaisesRegex(RuntimeError, 'Q54'):
+                ref.check('Q54',case,None,{},[rows[0], (2,'c0002','http_activity',3)])
+
     def test_limit_validates_the_measured_subset(self):
-        queries = {q['id']:q for q in suite(ASSETS)}
-        self.assertEqual(queries['Q54']['sql'], queries['Q19']['sql'].replace(
-            ' ORDER BY eventtime DESC,eventid ASC', ''))
-        self.assertNotIn('ORDER BY', queries['Q54']['sql'])
         ref = Reference.__new__(Reference)
-        rows = [(datetime(2026,1,1), str(i), 'http_activity', 3) for i in range(110)]
+        rows = [(datetime(2026,1,1), f'{i}-0000', 'http_activity', 3) for i in range(110)]
         ref.eligible = set(rows)
         def verify(sample):
             # No frame is available to run the query again.
-            return ref.check('Q54','base',None,dict(fingerprint=fingerprint(sample)),sample)
+            return ref.check('Q54','sparse',None,dict(fingerprint=fingerprint(sample)),sample)
         for sample in (rows[:100], rows[10:][::-1]):
             self.assertEqual(verify(sample)['validatedRows'], 100)
         for bad in (rows[:99], rows[:101], rows[:99]+rows[:1],
@@ -600,7 +718,7 @@ class AnalyticsTest(unittest.TestCase):
 
     def test_scale_controls(self):
         for qid,case,expected in [
-                ('Q17','high-machine',('Q17','high-base')), ('Q32','base',('Q25','base')),
+                ('Q17','high-machine',('Q17','high-base')), ('Q32','unhinted',('Q25','unhinted')),
                 ('Q33','base',('Q24','base')), ('Q55','in-10000',('Q55','in-10')),
                 ('Q56','filtered',('Q56','filtered')), ('Q56','window',('Q56','base')),
                 ('Q57','negated',('Q57','base')), ('Q58','reverse',('Q58','base')),

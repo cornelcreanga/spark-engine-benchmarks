@@ -27,7 +27,7 @@ Parquet and Iceberg reads have separate settings. Trino off/on execution
 remains specific to [Q49–Q53](local-analytics.md#parquet-page-indexes).
 
 Every case gets rendered SQL, an executed plan and a fingerprint.
-[Q54](query-catalog.md#q54-any-100-events-for-a-customer) validates the actual
+[Q54](query-catalog.md#q54-any-100-sparse-events) validates the actual
 subset returned by the timed action. Different runs may choose different events.
 Preparation, calibration, file inspection and validation are outside the timed
 SQL and result sink. Returning wider rows increases the cost of the sink.

@@ -1,10 +1,10 @@
 # Distributed data lake benchmark roadmap
 
-**Updated 19 December 2026.** The [query catalog](query-catalog.md) covers
-**63 implemented queries, 129 standard cases and 52 optional diagnostics**.
-[Q64–Q71](#proposed-queries) are proposals. The next milestone is a repeatable
+**Updated 21 December 2026.** The [query catalog](query-catalog.md) covers
+**63 default queries, 129 standard cases and 52 optional diagnostics**.
+[Q64–Q87](query-catalog.md#opt-in-query-cases) are opt-in. The next milestone is a repeatable
 **200 GiB comparison on multiple workers and object storage** using the
-existing queries. It can proceed while the new cases are developed.
+existing queries.
 
 **How many reads pay for sorting an Iceberg table?** Measure the same query
 mix on small files, after bin-packing and after sorting. Repeat after updates
@@ -25,7 +25,7 @@ for their own workloads.
 | Columnar reads | Four payload representations, progressive lookup predicates, [reader diagnostics](reader-diagnostics.md) and paired [Trino page-index checks](local-analytics.md#parquet-page-indexes). | Which pages and values were actually decoded? How much work reaches object storage? |
 | Distributed execution | Spark controls run against the pre-sort MAP snapshot. The [GKE analytics S adapter](gke.md#analytics-s-pilot) supports OSS Spark. Local Spark and Comet expose plan and task counters. | What changes across workers with remote shuffle, spill, adaptive plans and different file layouts? |
 | Iceberg lifecycle | Tagged snapshots, sort and bin-pack compaction, restoration and a separate [streaming CDC recovery test](structured-streaming-cdc.md) with v3 deletion vectors. | What do readers pay for deletes, evolving schemas, changing partition specs and growing metadata? |
-| Operations and portability | The separate [GKE Trino adapter](trino.md) runs the original 15 MAP queries. A [licensed Quanton check](quanton.md#what-has-been-verified) ran an in-memory aggregation on AMD64. The [local timing adapters](local-comparison.md) render all 63 IDs. End-to-end execution and cross-engine result checks remain open. | Which cases work across engines on identical files? How do concurrent clients, writes and failures affect latency and correctness? |
+| Operations and portability | The separate [GKE Trino adapter](trino.md) runs the original 15 MAP queries. A [licensed Quanton check](quanton.md#what-has-been-verified) ran an in-memory aggregation on AMD64. The [local timing adapters](local-comparison.md) render all 87 IDs. End-to-end execution and cross-engine result checks remain open. | Which cases work across engines on identical files? How do concurrent clients, writes and failures affect latency and correctness? |
 
 ### Which results can be compared?
 
@@ -58,9 +58,9 @@ controlled failures. Each milestone can publish a scoped result independently.
 |---|---|---|---|
 | 1 | P0 | Rehearse revision 2 on [S](local-analytics.md#run-the-s-profile), then enable 200 GiB in a distributed analytics adapter. | A second reader reproduces the selected inputs, parameters and answers from a saved manifest. Capture planning, remote I/O and task measurements. |
 | 2 | P0 | [Compare three physical layouts](#the-first-publishable-comparison) on 200 GiB. | Publish validated results for identical logical rows, rewrite costs and the break-even point for a fixed read mix. |
-| 3 | P0 | Add Q64–Q67 and Q71 with [paired optimizer tests](#engine-scenarios). | Demonstrate the intended input distribution and record the actual plan choices, including cases with no improvement. |
+| 3 | P0 | Measure Q64–Q67 and Q71 with [paired optimizer tests](#engine-scenarios). | Demonstrate the intended input distribution and record the actual plan choices, including cases with no improvement. |
 | 4 | P0 | Add [reads through deletes and evolution](#table-lifecycle) and an independent multi-day fixture. | Readers return the expected live rows, historical values and boundary counts across file generations. Report unsupported combinations explicitly. |
-| 5 | P1 | Add Q68–Q70, metadata and cache experiments, then scale representative cases to 1 TiB. | Record actual group sizes, planning costs, spill, cache state and the effect of greater activity per machine. |
+| 5 | P1 | Run Q68–Q70 and add metadata and cache experiments, then scale representative cases to 1 TiB. | Record actual group sizes, planning costs, spill, cache state and the effect of greater activity per machine. |
 | 6 | P1–P2 | Measure [concurrency, scale-out and recovery](#concurrency-scale-out-and-recovery). | Publish throughput and latency distributions, snapshot visibility and recovery outcomes at matched resources. |
 
 ## The first publishable comparison
@@ -102,7 +102,10 @@ and keep comparisons of engine choice separate from comparisons of layout.
 
 ## Proposed queries
 
-These eight IDs would bring the catalog to **71 queries** if all are adopted.
+These eight IDs are available in [the extended suite](local-analytics.md#opt-in-queries).
+The [SELECT proposals](select-benchmark-proposals.md#proposed-analytics-queries)
+include SQL for these eight, Q72–Q82 and
+[TPC-DS comparisons](select-benchmark-proposals.md#additional-tpc-ds-comparisons).
 Keep the existing IDs and core selection stable during evaluation. Use a
 variant of an existing query when the only change is a setting, literal or
 physical table state.
@@ -137,10 +140,10 @@ result with an unchanged plan is useful evidence.
 
 | Priority | Feature and queries | Controlled change | Evidence |
 |---|---|---|---|
-| P0 | Adaptive query execution (AQE) · Q25, Q26, Q31, Q59 | The analytics launchers currently disable AQE. Add off/on runs, including unhinted versions of Q25 and Q26 alongside their merge hints. | Save initial and final plans from the measured execution, join conversions, coalesced partitions, skew splits and task tails. Keep the skewed window as a separate case. |
-| P0 | Dynamic partition pruning · Q24, Q33, proposed Q66 | Sweep bucket coverage independently of matching rows where possible. Use the same keys in the literal control. | Runtime predicate, partitions eligible and skipped, file opens, splits and bytes. Separate partition pruning from later row filtering. |
-| P0 | Runtime Bloom filters · proposed Q67 | Compare a join-generated filter with filtering disabled. Existing Q17 storage diagnostics use Bloom filters written into Parquet files. | Build cost, filter size, probe rows before and after the filter, scan bytes and exchange volume. |
-| P0 | Cost-based optimization · Q31, proposed Q71 | Compare accurate, absent and stale statistics. Hold the AQE setting fixed, then repeat with AQE enabled. | Estimated versus observed cardinalities, initial and final join orders, build sizes and broadcast decisions. |
+| P0 | Adaptive query execution (AQE) · Q25, Q26, Q31, Q59, Q71 | [Compare AQE on and off](local-comparison.md#comparing-adaptive-query-execution) across Spark engines. Inspect the unhinted join choices for Q23, Q25, Q26 and Q32. | Save initial and final plans from the measured execution, join conversions, coalesced partitions, skew splits and task tails. Keep the skewed window as a separate case. |
+| P0 | Dynamic partition pruning · Q24, Q33, Q66 | Sweep bucket coverage independently of matching rows where possible. Use the same keys in the literal control. | Runtime predicate, partitions eligible and skipped, file opens, splits and bytes. Separate partition pruning from later row filtering. |
+| P0 | Runtime Bloom filters · Q67 | Compare a join-generated filter with filtering disabled. Existing Q17 storage diagnostics use Bloom filters written into Parquet files. | Build cost, filter size, probe rows before and after the filter, scan bytes and exchange volume. |
+| P0 | Cost-based optimization · Q31, Q71 | Compare accurate, absent and stale statistics. Hold the AQE setting fixed, then repeat with AQE enabled. | Estimated versus observed cardinalities, initial and final join orders, build sizes and broadcast decisions. |
 | P0 | Memory pressure and spill · Q25, Q26, Q46, Q59 | Step down the memory budget with CPU, task slots, data and shuffle partitions held fixed. | Peak task memory, spill bytes, remote shuffle, longest versus median task, retries and failures. Record zero-spill runs too. |
 | P1 | Caching · Q07, Q10, Q35, Q49 | Repeat identical and partially overlapping reads. Vary data and metadata caches separately, then commit a change on an isolated copy. | Cache hits, requests, bytes and visibility of the new snapshot. Label a run cold only when the relevant cache state can be verified. |
 

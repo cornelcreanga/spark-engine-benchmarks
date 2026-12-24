@@ -68,8 +68,10 @@ final class Timing implements AutoCloseable {
             ObjectNode id =
                     object("query", s.get("query"), "table", s.get("table"), "case", s.get("case"));
             List<Double> samples = new ArrayList<>();
-            while (samples.size() < target(request.required("sampling"), samples)) {
-                int rep = samples.size() + 1;
+            JsonNode policy = request.required("sampling");
+            // Repetition zero uses the same adapter and isolation checks as measured work.
+            int first = policy.path("warmups").asInt() == 1 ? 0 : 1;
+            for (int rep = first; samples.size() < target(policy, samples); rep++) {
                 String evidence =
                         label(s) + "-" + rep + (runtime.has("spark") ? ".tasks.json.gz" : ".json");
                 String started = Instant.now().toString();
@@ -83,9 +85,10 @@ final class Timing implements AutoCloseable {
                     require(
                             Double.isFinite(wall)
                                     && wall >= 0
-                                    && stats.required("rows").asLong(-1) >= 0,
+                                    && (stats.required("rows").asLong(-1) >= 0
+                                        || (runtime.has("lakeserve") && LakeserveEvidence.rounded(stats))),
                             "Invalid timing or row count");
-                    samples.add(wall);
+                    if (rep != 0) samples.add(wall);
                 } catch (Exception | LinkageError e) {
                     Throwable cause = e;
                     for (int i = 0; i < 10 && cause.getCause() != null; i++)
@@ -116,7 +119,9 @@ final class Timing implements AutoCloseable {
                 stats.setAll(id);
                 if (Files.isRegularFile(out.resolve(evidence)))
                     stats.put("taskEvidence", "artifacts/" + evidence);
-                emit("execution", stats.put("startedAt", started).put("repetition", rep));
+                emit(
+                        rep == 0 ? "warmup" : "execution",
+                        stats.put("startedAt", started).put("repetition", rep));
             }
         }
         emit("complete", object("cases", request.get("statements").size(), "failures", failures));

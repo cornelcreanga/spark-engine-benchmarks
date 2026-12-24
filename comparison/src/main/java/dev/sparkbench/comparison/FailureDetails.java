@@ -34,24 +34,58 @@ final class FailureDetails {
                     "(?:\\b[0-9]{1,3}\\.){3}[0-9]{1,3}(?::[0-9]+)?|\\b[0-9]{12,}\\b|"
                             + "\\b[0-9a-fA-F-]{32,}\\b|(?:^|\\s)/[^\\s]+");
     private static final Pattern SYMBOL = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$.<>-]{0,255}");
+    private static final Pattern QUANTON_EXCEPTION =
+            Pattern.compile(
+                    "(?<!\\S)ai\\.onehouse\\.quanton\\.(?:exception\\.(QuantonException)"
+                            + "|memory\\.memtarget\\.(ThrowOnOomMemoryTarget\\$OutOfMemoryException))"
+                            + "(?=:|$)");
+    private static final Pattern NATIVE_FIELD =
+            Pattern.compile("(?i)(reason|error code|error source|exception):.*");
+    private static final Pattern OTHER_FIELD = Pattern.compile("(?i)(caused by|context|message):.*");
+    private static final Pattern LOST_QUANTON_TASK =
+            Pattern.compile(
+                    "TaskSetManager: Lost task (\\d{1,10}\\.\\d{1,10}) in stage"
+                            + " (\\d{1,10}\\.\\d{1,10})\\b.{0,512}? "
+                            + "(ai\\.onehouse\\.quanton\\.exception\\.QuantonException: .*)");
 
     private FailureDetails() {}
 
-    // Skip sensitive messages entirely. Spark messages can contain full SQL plans and row data.
+    // Spark can recover the query on retry. Do not copy the log prefix, host or executor ID.
+    static ObjectNode quantonTaskErrors(String logs) {
+        ObjectNode report = object();
+        var failures = report.putArray("failures");
+        var warnings = LOST_QUANTON_TASK.matcher(logs);
+        while (warnings.find()) {
+            if (failures.size() == 32) {
+                report.put("truncated", true);
+                break;
+            }
+            var item =
+                    failures.addObject().put("stage", warnings.group(2)).put("task", warnings.group(1));
+            message(item, warnings.group(3));
+        }
+        return report;
+    }
+
+    // Never treat a continuation of a redacted line as a new, unlabelled message.
     static void message(ObjectNode entry, String text) {
         if (text == null || text.isBlank()) return;
         String excerpt = text.substring(0, Math.min(text.length(), 8192));
         StringBuilder selected = new StringBuilder();
+        boolean redacted = false;
         for (String line : excerpt.lines().limit(20).toList()) {
             line = line.strip();
             if (line.isEmpty()) continue;
-            if (!selected.isEmpty()
-                    && !line.matches(
-                            "(?i)(reason|error code|error source|caused"
-                                    + " by|context|exception|message):.*")) continue;
+            if (!NATIVE_FIELD.matcher(line).matches()
+                    && (redacted || (!selected.isEmpty() && !OTHER_FIELD.matcher(line).matches())))
+                continue;
+            // Spark and native errors embed class names. Shorten only the two known names
+            // before checking the entire line, including any adjacent vendor configuration.
+            line = QUANTON_EXCEPTION.matcher(line).replaceAll("$1$2");
             if (SENSITIVE.matcher(line).find()) {
+                redacted = true;
                 entry.put("messageRedacted", true);
-                break;
+                continue;
             }
             String cleaned = QUOTED.matcher(line).replaceAll("[value]");
             if (cleaned.matches(".*['\"`].*")

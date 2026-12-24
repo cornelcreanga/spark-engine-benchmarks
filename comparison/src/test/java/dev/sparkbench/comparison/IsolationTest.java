@@ -201,5 +201,31 @@ final class IsolationTest {
         assert !TrinoTiming.terminal(info);
         ((ObjectNode) info.at("/stages/stages/0/tasks/0/taskStatus")).put("state", "CANCELED");
         assert TrinoTiming.terminal(info);
+        // A final LIMIT can leave unscheduled splits counted against an ended scan.
+        var stats = info.putObject("queryStats");
+        stats.put("runningTasks", 0).put("runningDrivers", 0).put("blockedDrivers", 0);
+        stats.put("totalTasks", 1).put("completedTasks", 1).put("queuedDrivers", 209);
+        assert !TrinoTiming.terminal(info);
+        var task = (ObjectNode) info.at("/stages/stages/0/tasks/0");
+        var taskStats = task.putObject("stats");
+        taskStats.put("queuedDrivers", 209).put("runningDrivers", 0).put("blockedDrivers", 0);
+        assert !TrinoTiming.terminal(info);
+        taskStats.put("endTime", start.toString());
+        assert TrinoTiming.terminal(info);
+        for (String counter : List.of("runningTasks", "runningDrivers", "blockedDrivers")) {
+            stats.put(counter, 1);
+            assert !TrinoTiming.terminal(info);
+            stats.put(counter, 0);
+        }
+        taskStats.put("runningDrivers", 1);
+        assert !TrinoTiming.terminal(info);
+        taskStats.put("runningDrivers", 0).put("queuedDrivers", 208);
+        assert !TrinoTiming.terminal(info);
+        taskStats.put("queuedDrivers", 209);
+        stats.put("totalTasks", 2);
+        assert !TrinoTiming.terminal(info);
+        stats.put("totalTasks", 1);
+        ((ObjectNode) task.get("taskStatus")).put("state", "FINISHED");
+        assert !TrinoTiming.terminal(info);
     }
 }

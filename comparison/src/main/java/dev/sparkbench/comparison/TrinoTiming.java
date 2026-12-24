@@ -107,14 +107,36 @@ public final class TrinoTiming {
         if (!info.path("finalQueryInfo").asBoolean()
                 || !Set.of("FINISHED", "FAILED", "CANCELED").contains(info.path("state").asText()))
             return false;
-        for (String counter :
-                List.of("runningTasks", "runningDrivers", "queuedDrivers", "blockedDrivers"))
-            if (info.path("queryStats").path(counter).asInt() != 0) return false;
+        JsonNode stats = info.path("queryStats");
+        long queued = stats.path("queuedDrivers").asLong();
+        for (String counter : List.of("runningTasks", "runningDrivers", "blockedDrivers"))
+            if (stats.path(counter).asInt(queued == 0 ? 0 : -1) != 0) return false;
+        int tasks = 0;
+        long canceledQueue = 0;
         for (JsonNode stage : info.at("/stages/stages"))
-            for (JsonNode task : stage.path("tasks"))
-                if (!Set.of("FINISHED", "FAILED", "CANCELED", "ABORTED")
-                        .contains(task.at("/taskStatus/state").asText())) return false;
-        return true;
+            for (JsonNode task : stage.path("tasks")) {
+                String state = task.at("/taskStatus/state").asText();
+                if (!Set.of("FINISHED", "FAILED", "CANCELED", "ABORTED").contains(state))
+                    return false;
+                if (queued == 0) continue;
+                // A LIMIT can cancel a scan with unstarted splits. Trino 484 retains those
+                // drivers in the final queue count even after the task has ended.
+                JsonNode taskStats = task.path("stats");
+                long pending = taskStats.path("queuedDrivers").asLong(-1);
+                if (pending < 0
+                        || taskStats.path("runningDrivers").asInt(-1) != 0
+                        || taskStats.path("blockedDrivers").asInt(-1) != 0
+                        || taskStats.path("endTime").asText("").isBlank()
+                        || !(state.equals("CANCELED") || state.equals("FINISHED") && pending == 0))
+                    return false;
+                tasks++;
+                canceledQueue += pending;
+            }
+        return queued == 0
+                || (info.path("state").asText().equals("FINISHED")
+                        && tasks == stats.path("totalTasks").asInt(-1)
+                        && tasks == stats.path("completedTasks").asInt(-1)
+                        && canceledQueue == queued);
     }
 
     private JsonNode awaitFinal(String id) throws Timing.IsolationException {
@@ -281,6 +303,7 @@ public final class TrinoTiming {
                         "totalScheduledTime",
                         "totalTasks",
                         "totalDrivers",
+                        "queuedDrivers",
                         "totalCpuTime",
                         "physicalInputPositions",
                         "peakUserMemoryReservation",

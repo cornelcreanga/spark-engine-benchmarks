@@ -1,40 +1,33 @@
-# Spark engine benchmarks
+# Lakehouse Benchmarks
 
-A framework for reproducible data-engine benchmarks, starting with Spark and its
-accelerated runtimes. The goal is to compare **performance, correctness, and
-interoperability** across a growing range of workloads using shared datasets and
-explicit configurations:
+An open, reproducible benchmark suite for evaluating lakehouse engines across
+query performance, storage efficiency, correctness and interoperability.
 
-- **Performance:** execution time, throughput, and resource consumption.
-- **Correctness:** for compaction and other workloads that change data, check for
-  lost, duplicated, or unexpectedly modified records, and verify that file and
-  table metadata agree with the stored data. For queries, compare results against
-  the expected output or a reference engine.
-- **Interoperability:** check that output remains usable by other engines. For
-  example, can Trino read files rewritten by Comet and return the same data, with
-  consistent Iceberg statistics and metadata?
-
-Timings alone do not establish correctness or compatibility. Each scenario should
-record which checks ran and their outcomes; skipped checks must remain explicit.
-The current compaction checks use row counts and aggregate fingerprints, file
-statistics checks, and an optional independent Trino read. These provide evidence
-within their coverage, rather than proof of compatibility with every reader or
-of exhaustive record-by-record equality. See [the dataset and validation
-contract](docs/dataset.md) for details. Validation runs outside the measured
-compaction interval and can be disabled for performance-focused runs.
+Compare Apache Spark, Comet, Gluten/Velox, Trino, Quanton,
+[Apache Flink SQL](docs/flink-comparison.md) and [distributed Lakeserve](docs/lakeserve-comparison.md)
+on shared Apache Iceberg snapshots. Use the same events to measure how engine choice,
+SQL and data layout affect latency, resource use and storage costs.
 
 ## Workloads
 
-- **[Lake analytics](docs/local-analytics.md)** runs 63 queries in 129 standard
-  cases on OSS Spark and Comet locally. Four event layouts and six join inputs
-  share one hour of synthetic OCSF events. The [query catalog](docs/query-catalog.md)
-  explains the SQL, comparisons and evidence to collect.
-- **[Iceberg compaction](docs/dataset.md)** compares sort and bin-pack rewrites
+- **[Lake Analytics](docs/local-analytics.md)** runs 63 queries in 129 standard
+  cases and offers [25 opt-in queries](docs/local-analytics.md#opt-in-queries).
+  Four event layouts and six join inputs share one hour of synthetic OCSF events.
+  The [query catalog](docs/query-catalog.md) explains the SQL and what to measure.
+- **[Lake Maintenance](docs/dataset.md#lake-maintenance)** compares Iceberg sort and bin-pack rewrites
   on the same tagged input with OSS Spark, Comet, Gluten/Velox or Quanton.
-- **[Streaming CDC](docs/structured-streaming-cdc.md)** checks inserts, updates,
+- **[Lake Streaming](docs/structured-streaming-cdc.md)** checks inserts, updates,
   deletes and post-commit recovery in a bounded local Iceberg v3 stream.
-- **[Parquet writing](docs/hardwoodsinglewriter.md)** compares single-threaded
-  Hardwood and parquet-mr writers locally.
+- **[Lake Storage](docs/hardwoodsinglewriter.md)** compares single-threaded
+  Hardwood and parquet-mr writers. [Reader diagnostics](docs/reader-diagnostics.md)
+  examine column selection and Parquet page reads.
+- **[Lake Interop](docs/dataset.md#lake-interop)** checks whether a second engine can read
+  rewritten Iceberg data. Compaction runs can include an independent Trino read.
+
+Compaction checks cover row counts, aggregate fingerprints and file statistics.
+They run outside the timed interval and can be disabled. Reports should identify
+which checks ran and which were skipped. A matching fingerprint alone cannot
+establish equality of every record.
 
 Start with a small smoke test. Check the [runner and engine matrix](docs/README.md)
 before choosing a deployment. The [roadmap](docs/benchmark-roadmap.md) separates
@@ -51,7 +44,9 @@ Run `scripts/benchmarks/local-comparison --help` for the CLI.
 
 Timed queries must produce their projected rows and preserve ordering and
 limits. Spark, Comet, Gluten/Velox and Quanton drain internal rows on executors. Trino uses
-`EXPLAIN ANALYZE` and counts rows entering the report operator. Keep result
+`EXPLAIN ANALYZE` and counts rows entering the report operator. Lakeserve uses
+`EXPLAIN ANALYZE` and requires stage reports from multiple workers. Flink SQL runs
+in batch mode and counts projected rows on the TaskManager. Keep result
 fingerprints and correctness checks outside the timer. These runs record
 verification as skipped. Compare only runs with the same timing contract.
 For failed queries, follow the diagnostic links in `summary.json`. If the
@@ -72,9 +67,9 @@ driver stopped early, see [diagnosing failures](docs/local-comparison.md#diagnos
 | Configure Quanton and its separate operator | [Quanton guide](docs/quanton.md) |
 | Understand synthetic data and compaction | [Dataset and workload](docs/dataset.md) |
 | Find a query, its SQL, purpose and checks | [Query catalog](docs/query-catalog.md) |
-| Run the analytics smoke or 50 GiB profile | [Local lake analytics](docs/local-analytics.md) |
-| Compare Spark, Comet, Gluten/Velox, Trino and Quanton locally without result checks | [Experimental Minikube timing runner](docs/local-comparison.md) |
-| Review the original 15 queries and proposed regex experiments | [SELECT proposals](docs/select-benchmark-proposals.md) |
+| Run analytics on the smoke, 50 GiB or 100 GiB profile | [Local lake analytics](docs/local-analytics.md) |
+| Compare query engines locally without result checks | [Experimental Minikube timing runner](docs/local-comparison.md) |
+| Review Q64–Q88, TPC-DS comparisons and regex experiments | [SELECT proposals](docs/select-benchmark-proposals.md#proposed-analytics-queries) |
 | Select lightweight metrics or optional profiling | [Monitoring](docs/monitoring.md) |
 | Read, compare and export results | [Results](docs/results.md) |
 | Run on EMR instead of Kubernetes | [EMR guide](docs/emr.md), [EMR implementation](emr/README.md) |

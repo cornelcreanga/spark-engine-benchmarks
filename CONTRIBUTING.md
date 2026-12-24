@@ -10,7 +10,7 @@ as part of a documentation cleanup. Historical experiments are separate from def
 python3 scripts/checks/install-gitleaks.py  # pinned tool, verified publisher checksum
 scripts/install-hooks                    # this checkout's staged-content secret gate
 scripts/verify                           # build, config/link checks and offline fake-command tests
-scripts/verify --integration              # also run local Spark integration tests
+scripts/verify --integration              # also run local Spark and Flink integration tests
 ```
 
 Use Java 17 or 21 and Python 3.11+. Gitleaks can instead be installed separately
@@ -21,8 +21,9 @@ plans, test fixtures and result files under ignored `build/` or temporary direct
 
 The quick checks build `:runner:installDist`, `:jobs-spark40:jar`, `:jobs-spark35:jar`, run
 `dev.sparkbench.runner.SelfTest`, compile Python, check shell syntax and run all
-`scripts/tests/test-*.py` scripts. The integration option also runs the dataset/local Spark
-integration suite; allow several minutes and a few GiB of free memory.
+`scripts/tests/test-*.py` scripts. The integration option also runs local Spark tests and a
+loopback Flink cluster with disposable Iceberg tables. Allow several minutes
+and a few GiB of free memory.
 EMR compilation/dependencies are a separate check: `./gradlew :emr-runner:installDist
 :emr-jobs:jar`, using the EMR versions declared in `build.gradle`.
 

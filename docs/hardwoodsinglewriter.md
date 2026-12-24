@@ -1,6 +1,6 @@
-# hardwoodsinglewriter
+# Lake Storage
 
-A standalone local comparison of Hardwood and Apache parquet-mr **Parquet writers**.
+The `hardwoodsinglewriter` module compares Hardwood and Apache parquet-mr **Parquet writers** locally.
 No Kubernetes, Minikube, Iceberg catalog or AWS resources are used. Java 21+ and
 Linux `taskset` are required. Spark SQL classes supply the existing OCSF generator's
 row/schema model; no Spark session, executor or distributed write is started.

@@ -12,6 +12,8 @@ from fractions import Fraction
 
 from analytics_planning import CUSTOMERS, EVENT_TYPES, THRESHOLDS
 from analytics_tables import HTTP
+from analytics_suites import EXTRA
+from analytics_extended import check_averages, check_latency
 from cdc_model import row_hash
 
 
@@ -69,8 +71,13 @@ def above_mean_traffic(network, customer=None, excluded_peer=None):
             if cid in means and value > means[cid]]
 
 
+def sparse_events(events):
+    return {(e.eventtime, e.eventid, e.eventtype, e.severity_id) for e in events
+            if e.eventid.endswith(('0000', '0001'))}
+
+
 def check_unordered_limit(eligible, rows):
-    """Accept any valid subset of the pinned customer's events, in any order."""
+    """Accept any valid subset of qualifying events from the pinned input."""
     if rows is None or len(rows) != min(100, len(eligible)):
         raise RuntimeError('Q54 wrong number of rows')
     if len({r[1] for r in rows}) != len(rows) or not eligible.issuperset(rows):
@@ -196,9 +203,12 @@ class Reference:
                           for name, (path, _) in HTTP.items())
         events = app.sql(f"SELECT {params['wide_fields']},{fields} FROM {app.views['map']}").collect()
         self.events = events
-        self.calculate(app, params, events)
+        standard = set(app.choice['ids']).difference(EXTRA)
+        if standard:
+            self.calculate(app, params, events)
         self.joins(app, params, events)
-        self.http(app, params, [e for e in events if e.eventtype == 'http_activity'])
+        if standard:
+            self.http(app, params, [e for e in events if e.eventtype == 'http_activity'])
         if 'page_cid' in params:
             self.pages(app, params, events)
 
@@ -299,7 +309,7 @@ class Reference:
         latest = sorted(sorted(tenant, key=lambda e: e.eventid), key=lambda e: e.eventtime, reverse=True)
         out[19] = [(e.eventtime, e.eventid, e.eventtype, e.severity_id) for e in latest[:100]]
         if 'Q54' in app.choice['ids']:
-            self.eligible = {(e.eventtime, e.eventid, e.eventtype, e.severity_id) for e in tenant}
+            self.eligible = sparse_events(events)
         if 'Q55' in app.choice['ids']:
             out[55] = [(e.eventid,) for e in http if e.domain in app.watchlist]
         if 'Q56' in app.choice['ids']:
@@ -348,6 +358,12 @@ class Reference:
             out[62] = risk_report(events, fleet)
         people = group(read('history'), machine)
         scores = {x.eventid: x for x in read('enrichment')}
+        versions = group(read('versions'), lambda x: x.eventid)
+        if set(app.choice['ids']).intersection(EXTRA):
+            from analytics_extended_reference import extended_rows
+            out.update(extended_rows(events, fleet, people, scores, versions, p, app.choice['ids']))
+            if not set(app.choice['ids']).difference(EXTRA):
+                return
         out[23] = counts((fleet[machine(e)].department, e.eventtype) for e in events)
         selected = {k for k,m in fleet.items() if m.is_critical and m.region == p['region'][1:-1]}
         out[24] = out[33] = counts((e.eventtype,) for e in events if machine(e) in selected)
@@ -363,8 +379,7 @@ class Reference:
                    for k,v in group(scores.values(), lambda x: x.classification).items()]
         cutoff = datetime.fromisoformat(p['start'][1:-1]) + timedelta(minutes=1)
         out[27] = fleet.keys() - {machine(e) for e in events if e.eventtime < cutoff}
-        out[28] = [tuple(max(rows, key=lambda x: x.version))
-                   for rows in group(read('versions'), lambda x: x.eventid).values()]
+        out[28] = [tuple(max(rows, key=lambda x: x.version)) for rows in versions.values()]
         out[34] = counts((m.department,) for e in events for m in people[machine(e)]
                          if m.valid_from <= e.eventtime < m.valid_until)
         if sum(n for _, n in out[34]) != len(events):
@@ -414,6 +429,10 @@ class Reference:
             return check_unordered_limit(self.eligible, collected)
         if q == 29:
             return check_estimates(self.rates, output)
+        if q == 79:
+            return check_latency(self.expected[79],case,output)
+        if q == 82:
+            return check_averages(self.expected[82,case],output,case.endswith('-duplicate'))
         key = (q, case) if (q, case) in self.expected else q
         rows = self.expected[key]
         if key not in self.hashes:

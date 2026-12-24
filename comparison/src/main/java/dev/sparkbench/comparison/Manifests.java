@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-record Manifests(String name, String namespace, String run) {
+record Manifests(String name, String namespace, String run, int workerCores) {
     static final String MOUNT = "/mnt/lake-input", WAREHOUSE = "/data/warehouse", VERSION = "4.1.4";
     static final String IMAGE =
             "apache/spark@sha256:847f91f8bb2f28d632064dfe632d423020f8fd60b27c7704c0e5bf5b0c6432c7";
@@ -53,6 +53,10 @@ record Manifests(String name, String namespace, String run) {
     }
 
     ObjectNode spark(String engine) {
+        return spark(engine, true);
+    }
+
+    ObjectNode spark(String engine, boolean aqe) {
         boolean quanton = engine.equals("quanton"),
                 comet = engine.equals("comet"),
                 gluten = engine.equals("gluten");
@@ -77,7 +81,7 @@ record Manifests(String name, String namespace, String run) {
                         "spark.sql.iceberg.planning.preserve-data-grouping",
                         "true",
                         "spark.sql.adaptive.enabled",
-                        "false",
+                        Boolean.toString(aqe),
                         "spark.sql.debug.maxToStringFields",
                         "512",
                         "spark.sql.iceberg.vectorization.enabled",
@@ -99,7 +103,7 @@ record Manifests(String name, String namespace, String run) {
                         "spark.kubernetes.driver.request.cores",
                         "1",
                         "spark.kubernetes.executor.request.cores",
-                        "7");
+                        Integer.toString(workerCores));
         List<String> jars = new ArrayList<>();
         jars.add("local://" + RUNTIME + "/jobs.jar");
         if (quanton) {
@@ -192,9 +196,9 @@ record Manifests(String name, String namespace, String run) {
                                 "instances",
                                 1,
                                 "cores",
-                                7,
+                                workerCores,
                                 "coreLimit",
-                                "7",
+                                Integer.toString(workerCores),
                                 "memory",
                                 comet || gluten ? "4g" : "12g",
                                 "memoryOverhead",
@@ -237,7 +241,7 @@ record Manifests(String name, String namespace, String run) {
                         "task.concurrency",
                         "8",
                         "task.max-worker-threads",
-                        "7"));
+                        Integer.toString(workerCores)));
         ObjectNode catalog = object();
         profile.required("catalog")
                 .fields()
@@ -267,14 +271,14 @@ record Manifests(String name, String namespace, String run) {
                 "-server\n-XX:+UseG1GC\n-XX:+ExitOnOutOfMemoryError\n"
                         + (coordinator
                                 ? "-Xmx2G\n-XX:ActiveProcessorCount=1\n"
-                                : "-Xmx12G\n-XX:ActiveProcessorCount=7\n"));
+                                : "-Xmx12G\n-XX:ActiveProcessorCount=" + workerCores + "\n"));
     }
 
-    private ObjectNode labels(String role) {
+    ObjectNode labels(String role) {
         return object("app", name, "benchmark-role", role, "benchmark-run", name);
     }
 
-    private ObjectNode resource(String kind, String id, String role, ObjectNode spec) {
+    ObjectNode resource(String kind, String id, String role, ObjectNode spec) {
         return object(
                 "apiVersion",
                 "v1",
@@ -302,9 +306,20 @@ record Manifests(String name, String namespace, String run) {
 
     private ObjectNode pod(
             String role, String image, String cpu, String memory, ObjectNode config) {
+        return pod(role, image, cpu, memory, config, false);
+    }
+
+    private ObjectNode pod(
+            String role,
+            String image,
+            String cpu,
+            String memory,
+            ObjectNode config,
+            boolean flink) {
         var bindings = JSON.createArrayNode();
         var volumes = JSON.createArrayNode();
-        for (Mount mount : mounts(role)) {
+        // All three Flink processes need the same classpath and read-only warehouse.
+        for (Mount mount : mounts(flink && !role.equals("client") ? "executor" : role)) {
             volumes.add(
                     object(
                             "name",
@@ -331,7 +346,9 @@ record Manifests(String name, String namespace, String run) {
                         "IfNotPresent",
                         "resources",
                         object("requests", budget, "limits", budget));
-        if (config == null) {
+        if (flink) {
+            flinkContainer(container, role);
+        } else if (config == null) {
             container.set(
                     "command",
                     JSON.valueToTree(
@@ -397,6 +414,125 @@ record Manifests(String name, String namespace, String run) {
                         volumes));
     }
 
+    ObjectNode flinkConfig() {
+        // JSON is a YAML subset. Use a single read-only config.yaml on all three pods.
+        return object(
+                "jobmanager.rpc.address",
+                name,
+                "jobmanager.rpc.port",
+                6123,
+                "jobmanager.bind-host",
+                "0.0.0.0",
+                "jobmanager.rpc.bind-port",
+                6123,
+                "rest.address",
+                name,
+                "rest.bind-address",
+                "0.0.0.0",
+                "rest.port",
+                8081,
+                "blob.server.port",
+                "6124",
+                "jobmanager.memory.process.size",
+                "3072m",
+                "taskmanager.bind-host",
+                "0.0.0.0",
+                "taskmanager.memory.process.size",
+                "15360m",
+                "taskmanager.memory.framework.heap.size",
+                "128m",
+                "taskmanager.memory.framework.off-heap.size",
+                "128m",
+                "taskmanager.memory.jvm-metaspace.size",
+                "256m",
+                "taskmanager.memory.jvm-overhead.min",
+                "2076m",
+                "taskmanager.memory.jvm-overhead.max",
+                "2076m",
+                "taskmanager.cpu.cores",
+                workerCores,
+                "taskmanager.memory.task.heap.size",
+                "6372m",
+                "taskmanager.memory.task.off-heap.size",
+                "0m",
+                "taskmanager.memory.managed.size",
+                "5376m",
+                "taskmanager.memory.network.min",
+                "1024m",
+                "taskmanager.memory.network.max",
+                "1024m",
+                "taskmanager.numberOfTaskSlots",
+                workerCores,
+                "parallelism.default",
+                workerCores,
+                "execution.runtime-mode",
+                "BATCH",
+                "restart-strategy.type",
+                "none",
+                "execution.batch.adaptive.auto-parallelism.enabled",
+                false,
+                "web.submit.enable",
+                false,
+                "web.cancel.enable",
+                true,
+                "io.tmp.dirs",
+                "/tmp/flink");
+    }
+
+    private void flinkContainer(ObjectNode container, String role) {
+        boolean worker = role.equals("worker"), client = role.equals("client");
+        List<String> command =
+                new ArrayList<>(
+                        List.of(
+                                "java",
+                                "-XX:+ExitOnOutOfMemoryError",
+                                "-XX:ActiveProcessorCount=" + (worker ? workerCores : 1),
+                                worker ? "-Xmx6500m" : client ? "-Xmx640m" : "-Xmx2048m",
+                                "--add-opens=java.base/java.util=ALL-UNNAMED",
+                                "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                                "--add-opens=java.base/java.nio=ALL-UNNAMED",
+                                "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
+                                "-cp",
+                                RUNTIME + "/*",
+                                switch (role) {
+                                    case "client" -> "dev.sparkbench.comparison.FlinkTiming";
+                                    case "coordinator" ->
+                                            "org.apache.flink.runtime.entrypoint.StandaloneSessionClusterEntrypoint";
+                                    case "worker" ->
+                                            "org.apache.flink.runtime.taskexecutor.TaskManagerRunner";
+                                    default -> throw new IllegalArgumentException("Invalid role");
+                                }));
+        // The planner recursively visits Q55 and Q75 literal lists on the client.
+        if (client) command.add(1, "-Xss32m");
+        if (worker) command.add("-Dtaskmanager.host=$(POD_IP)");
+        if (!client) command.addAll(List.of("--configDir", RUNTIME.toString()));
+        container.set("command", JSON.valueToTree(command));
+        container
+                .putArray("env")
+                .add(object("name", "FLINK_CONF_DIR", "value", RUNTIME.toString()))
+                .add(
+                        object(
+                                "name",
+                                "POD_IP",
+                                "valueFrom",
+                                object("fieldRef", object("fieldPath", "status.podIP"))));
+    }
+
+    ObjectNode flink() {
+        var items = JSON.createArrayNode();
+        var service = service(name, "coordinator", 8081);
+        var ports = ((ObjectNode) service.get("spec")).putArray("ports");
+        ports.add(object("name", "rest", "port", 8081))
+                .add(object("name", "rpc", "port", 6123))
+                .add(object("name", "blob", "port", 6124));
+        items.add(service);
+        // Use the same digest-pinned JVM base as the Trino client. No Spark JARs on this classpath.
+        items.add(pod("client", IMAGE, "500m", "1Gi", null, true));
+        items.add(pod("coordinator", IMAGE, "1", "3Gi", null, true));
+        items.add(pod("worker", IMAGE, Integer.toString(workerCores), "15Gi", null, true));
+        return object("apiVersion", "v1", "kind", "List", "items", items);
+    }
+
     ObjectNode trino(JsonNode profile) {
         var items = JSON.createArrayNode();
         items.add(service(name + "-catalog", "client", 8181))
@@ -413,7 +549,7 @@ record Manifests(String name, String namespace, String run) {
                             pod(
                                     role,
                                     profile.required("image").asText(),
-                                    coordinator ? "1" : "7",
+                                    coordinator ? "1" : Integer.toString(workerCores),
                                     coordinator ? "3Gi" : "15Gi",
                                     conf));
         }

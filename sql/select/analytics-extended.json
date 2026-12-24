@@ -1,0 +1,275 @@
+[
+  {
+    "id": "Q64",
+    "name": "machine-top-k",
+    "description": "Select the latest ten events per machine, breaking ties by event ID.",
+    "feature": "machine-top-k",
+    "featureDescription": "Compare bounded row numbering with returning the full ranking.",
+    "sql": "WITH ranked AS (\n  SELECT cid, sid, eventid, eventtime,\n         row_number() OVER (\n           PARTITION BY cid, sid ORDER BY eventtime DESC, eventid\n         ) AS rn\n  FROM {table}\n)\nSELECT cid, sid, eventid, eventtime, rn FROM ranked WHERE rn <= 10",
+    "variants": {
+      "full": "WITH ranked AS (\n  SELECT cid, sid, eventid, eventtime,\n         row_number() OVER (\n           PARTITION BY cid, sid ORDER BY eventtime DESC, eventid\n         ) AS rn\n  FROM {table}\n)\nSELECT cid, sid, eventid, eventtime, rn FROM ranked"
+    }
+  },
+  {
+    "id": "Q65",
+    "name": "destination-ties",
+    "description": "Rank destinations by customer and keep ties at tenth place.",
+    "feature": "destination-ties",
+    "featureDescription": "Compare rank cutoff and full ranking after aggregation.",
+    "sql": "WITH hits AS (\n  SELECT cid, dst_endpoint__ip AS ip, count(*) AS n\n  FROM {table}\n  WHERE eventtype = 'network_activity' AND dst_endpoint__ip IS NOT NULL\n  GROUP BY cid, dst_endpoint__ip\n), ranked AS (\n  SELECT *, rank() OVER (PARTITION BY cid ORDER BY n DESC) AS rnk\n  FROM hits\n)\nSELECT cid, ip, n, rnk FROM ranked WHERE rnk <= 10",
+    "variants": {
+      "full": "WITH hits AS (\n  SELECT cid, dst_endpoint__ip AS ip, count(*) AS n\n  FROM {table}\n  WHERE eventtype = 'network_activity' AND dst_endpoint__ip IS NOT NULL\n  GROUP BY cid, dst_endpoint__ip\n), ranked AS (\n  SELECT *, rank() OVER (PARTITION BY cid ORDER BY n DESC) AS rnk\n  FROM hits\n)\nSELECT cid, ip, n, rnk FROM ranked"
+    }
+  },
+  {
+    "id": "Q66",
+    "name": "runtime-pruning",
+    "description": "Count events for a cohort selected by inventory machine ID.",
+    "feature": "runtime-pruning",
+    "featureDescription": "Vary occupied customer buckets and compare dynamic pruning with literal filtering.",
+    "sql": "WITH cohort AS (\n  SELECT DISTINCT cid FROM {inventory}\n  WHERE sid IN ({machine_ids})\n)\nSELECT e.eventtype, count(*) AS n\nFROM {table} e JOIN cohort c ON e.cid = c.cid\nGROUP BY e.eventtype",
+    "panel": "cohorts",
+    "variants": {
+      "off": "WITH cohort AS (\n  SELECT DISTINCT cid FROM {inventory}\n  WHERE sid IN ({machine_ids})\n)\nSELECT e.eventtype, count(*) AS n\nFROM {table} e JOIN cohort c ON e.cid = c.cid\nGROUP BY e.eventtype",
+      "literal": "SELECT eventtype, count(*) AS n FROM {table} WHERE cid IN ({customers}) GROUP BY eventtype"
+    }
+  },
+  {
+    "id": "Q67",
+    "name": "runtime-bloom",
+    "description": "Aggregate events matching a risk-filtered enrichment input.",
+    "feature": "runtime-bloom",
+    "featureDescription": "Compare the same exact join with Spark runtime Bloom filtering enabled and disabled.",
+    "sql": "SELECT e.eventtype, count(*) AS n, sum(x.risk_score) AS risk\nFROM {table} e JOIN {enrichment} x ON e.eventid = x.eventid\nWHERE x.risk_score >= {risk_floor}\nGROUP BY e.eventtype",
+    "panel": "risk_levels",
+    "variants": {
+      "off": "SELECT e.eventtype, count(*) AS n, sum(x.risk_score) AS risk\nFROM {table} e JOIN {enrichment} x ON e.eventid = x.eventid\nWHERE x.risk_score >= {risk_floor}\nGROUP BY e.eventtype"
+    }
+  },
+  {
+    "id": "Q68",
+    "name": "composite-groups",
+    "description": "Count file events by customer, machine and path.",
+    "feature": "composite-groups",
+    "featureDescription": "Measure the extra aggregate state from including the path.",
+    "sql": "SELECT cid, sid, file__path, count(*) AS n\nFROM {table}\nWHERE eventtype = 'file_activity'\nGROUP BY cid, sid, file__path",
+    "variants": {
+      "machine": "SELECT cid, sid, count(*) AS n\nFROM {table}\nWHERE eventtype = 'file_activity'\nGROUP BY cid, sid"
+    }
+  },
+  {
+    "id": "Q69",
+    "name": "raw-interval-join",
+    "description": "Return every DNS and network pair within five seconds on the same machine.",
+    "feature": "raw-interval-join",
+    "featureDescription": "Combine equality keys and a half-open time interval without reducing either stream.",
+    "sql": "SELECT d.eventid AS lookup_id, n.eventid AS contact_id\nFROM {table} d JOIN {table} n\n  ON d.cid = n.cid AND d.sid = n.sid\n AND n.eventtime >= d.eventtime\n AND n.eventtime < d.eventtime + INTERVAL 5 SECONDS\nWHERE d.eventtype = 'dns_activity' AND n.eventtype = 'network_activity'"
+  },
+  {
+    "id": "Q70",
+    "name": "nullable-exclusion",
+    "description": "Exclude blocked ports with duplicate, null and empty build inputs.",
+    "feature": "nullable-exclusion",
+    "featureDescription": "Distinguish null-aware NOT IN from NOT EXISTS and left anti joins.",
+    "sql": "WITH blocked AS ({blocked})\nSELECT p.eventid, p.dst_endpoint__port AS port FROM {table} p WHERE p.dst_endpoint__port NOT IN (SELECT k FROM blocked)",
+    "panel": "exclusions",
+    "variants": {
+      "exists": "WITH blocked AS ({blocked})\nSELECT p.eventid, p.dst_endpoint__port AS port FROM {table} p WHERE NOT EXISTS (SELECT 1 FROM blocked b WHERE b.k = p.dst_endpoint__port)",
+      "anti": "WITH blocked AS ({blocked})\nSELECT p.eventid, p.dst_endpoint__port AS port FROM {table} p LEFT ANTI JOIN blocked b ON b.k = p.dst_endpoint__port"
+    }
+  },
+  {
+    "id": "Q71",
+    "name": "reversed-selectivity",
+    "description": "Reverse the relative selectivity of two inputs to an HTTP join.",
+    "feature": "reversed-selectivity",
+    "featureDescription": "Compare inventory-first and enrichment-first SQL with the same risk thresholds.",
+    "sql": "SELECT m.department, x.classification, count(*) AS n, sum(x.risk_score) AS risk\nFROM {table} e\nJOIN {inventory} m ON e.cid = m.cid AND e.sid = m.sid\nJOIN {enrichment} x ON e.eventid = x.eventid\nWHERE e.eventtype = 'http_activity'\n  AND m.risk_score >= {inventory_floor}\n  AND x.risk_score >= {enrichment_floor}\nGROUP BY m.department, x.classification",
+    "panel": "join_floors",
+    "variants": {
+      "reversed": "SELECT m.department, x.classification, count(*) AS n, sum(x.risk_score) AS risk\nFROM {table} e\nJOIN {enrichment} x ON e.eventid = x.eventid\nJOIN {inventory} m ON e.cid = m.cid AND e.sid = m.sid\nWHERE e.eventtype = 'http_activity'\n  AND m.risk_score >= {inventory_floor}\n  AND x.risk_score >= {enrichment_floor}\nGROUP BY m.department, x.classification"
+    }
+  },
+  {
+    "id": "Q72",
+    "name": "session-number",
+    "description": "Number sessions per machine when gaps exceed thirty seconds.",
+    "feature": "session-number",
+    "featureDescription": "Compose lag and a cumulative sum with stable ordering.",
+    "sql": "WITH previous AS (\n  SELECT cid, sid, eventid, eventtime,\n         lag(eventtime) OVER (\n           PARTITION BY cid, sid ORDER BY eventtime, eventid\n         ) AS prev_time\n  FROM {table}\n)\nSELECT cid, sid, eventid,\n       sum(CASE WHEN prev_time IS NULL\n                     OR eventtime > prev_time + INTERVAL 30 SECONDS\n                THEN 1 ELSE 0 END) OVER (\n         PARTITION BY cid, sid ORDER BY eventtime, eventid\n         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n       ) AS session_no\nFROM previous"
+  },
+  {
+    "id": "Q73",
+    "name": "duplicate-pairs",
+    "description": "Count unordered pairs of distinct contacts on the same machine and minute.",
+    "feature": "duplicate-pairs",
+    "featureDescription": "Compare a duplicate-key self-join with a grouped combinatorial count.",
+    "sql": "WITH contacts AS (\n  SELECT cid, sid, date_trunc('minute', eventtime) AS minute_ts, eventid\n  FROM {table} WHERE eventtype = 'network_activity'\n)\nSELECT a.cid, a.sid, a.minute_ts, count(*) AS pairs\nFROM contacts a JOIN contacts b\n  ON a.cid = b.cid AND a.sid = b.sid AND a.minute_ts = b.minute_ts\n AND a.eventid < b.eventid\nGROUP BY a.cid, a.sid, a.minute_ts",
+    "variants": {
+      "grouped": "WITH contacts AS (\n  SELECT cid, sid, date_trunc('minute', eventtime) AS minute_ts, eventid\n  FROM {table} WHERE eventtype = 'network_activity'\n)\nSELECT cid, sid, minute_ts, CAST(count(*) * (count(*) - 1) / 2 AS BIGINT) AS pairs\nFROM contacts GROUP BY cid, sid, minute_ts HAVING count(*) >= 2"
+    }
+  },
+  {
+    "id": "Q74",
+    "name": "multi-distinct",
+    "description": "Count file events, paths and distinct machine and path combinations.",
+    "feature": "multi-distinct",
+    "featureDescription": "Measure multiple distinct aggregate sets and the cost of expanding them.",
+    "sql": "SELECT cid, count(DISTINCT eventid) AS events,\n       count(DISTINCT file__path) AS paths,\n       count(DISTINCT sid, file__path) AS machine_paths\nFROM {table}\nWHERE eventtype = 'file_activity'\nGROUP BY cid",
+    "variants": {
+      "events": "SELECT cid, count(DISTINCT eventid) AS events\nFROM {table} WHERE eventtype = 'file_activity' GROUP BY cid",
+      "paths": "SELECT cid, count(DISTINCT file__path) AS paths\nFROM {table} WHERE eventtype = 'file_activity' GROUP BY cid",
+      "machine_paths": "SELECT cid, count(DISTINCT sid, file__path) AS machine_paths\nFROM {table} WHERE eventtype = 'file_activity' GROUP BY cid"
+    }
+  },
+  {
+    "id": "Q75",
+    "name": "batch-lookup",
+    "description": "Probe the event table with a calibrated set of hits and misses.",
+    "feature": "batch-lookup",
+    "featureDescription": "Measure planning and lookup cost for up to 100,000 distinct IDs.",
+    "sql": "SELECT eventid, cid, sid, eventtime\nFROM {table} WHERE eventid IN ({event_ids})",
+    "panel": "lookups",
+    "variants": {
+      "semi": "SELECT e.eventid, e.cid, e.sid, e.eventtime FROM {table} e\nLEFT SEMI JOIN (SELECT explode(array({event_ids})) AS k) keys ON e.eventid = keys.k"
+    }
+  },
+  {
+    "id": "Q76",
+    "name": "collection-state",
+    "description": "Collect file paths by customer with and without duplicates.",
+    "feature": "collection-state",
+    "featureDescription": "Measure distinct and duplicate-preserving collection state.",
+    "sql": "SELECT cid, {path_set} AS paths\nFROM {table} WHERE eventtype = 'file_activity'\nGROUP BY cid",
+    "variants": {
+      "list": "SELECT cid, {path_list} AS paths\nFROM {table} WHERE eventtype = 'file_activity'\nGROUP BY cid"
+    }
+  },
+  {
+    "id": "Q77",
+    "name": "chained-expansion",
+    "description": "Count every HTTP category and header name combination.",
+    "feature": "chained-expansion",
+    "featureDescription": "Compare chained expansion with a single expansion on MAP and NESTED.",
+    "sql": "SELECT category, h.name AS header_name, count(*) AS n\nFROM {table} e\nLATERAL VIEW explode({categories}) c AS category\nLATERAL VIEW explode({headers}) a AS h\nWHERE e.eventtype = 'http_activity'\nGROUP BY category, h.name",
+    "layouts": [
+      "map",
+      "nested"
+    ],
+    "variants": {
+      "categories": "SELECT category, count(*) AS n FROM {table}\nLATERAL VIEW explode({categories}) c AS category\nWHERE eventtype = 'http_activity' GROUP BY category"
+    }
+  },
+  {
+    "id": "Q78",
+    "name": "header-parsing",
+    "description": "Count first header names and sum first header value lengths.",
+    "feature": "header-parsing",
+    "featureDescription": "Compare repeated JSON path extraction with typed parsing and a safe array lookup.",
+    "sql": "WITH requests AS (\n  SELECT element_at(attributes, 'http_request.http_headers') AS headers\n  FROM {table} WHERE eventtype = 'http_activity'\n)\nSELECT lower(trim(get_json_object(headers, '$[0].name'))) AS header_name,\n       count(*) AS n,\n       sum(length(get_json_object(headers, '$[0].value'))) AS value_chars\nFROM requests\nGROUP BY lower(trim(get_json_object(headers, '$[0].name')))",
+    "variants": {
+      "typed": "WITH requests AS (\n  SELECT try_element_at({headers}, 1) AS h FROM {table} WHERE eventtype = 'http_activity'\n)\nSELECT lower(trim(h.name)) AS header_name, count(*) AS n, sum(length(h.value)) AS value_chars\nFROM requests GROUP BY lower(trim(h.name))"
+    }
+  },
+  {
+    "id": "Q79",
+    "name": "latency-percentiles",
+    "description": "Return median and 95th percentile HTTP latency.",
+    "feature": "latency-percentiles",
+    "featureDescription": "Compare exact interpolation and approximate ranks at accuracy 10,000.",
+    "sql": "SELECT latency[0] AS p50, latency[1] AS p95 FROM (\nSELECT percentile(http_response__latency, array(0.5D, 0.95D)) AS latency\nFROM {table} WHERE eventtype = 'http_activity'\n) quantiles",
+    "variants": {
+      "approx": "SELECT latency[0] AS p50, latency[1] AS p95 FROM (\nSELECT percentile_approx(http_response__latency, array(0.5D, 0.95D), 10000) AS latency\nFROM {table} WHERE eventtype = 'http_activity'\n) quantiles"
+    }
+  },
+  {
+    "id": "Q80",
+    "name": "wide-deduplication",
+    "description": "Return the entire event payload and latest matching risk version.",
+    "feature": "wide-deduplication",
+    "featureDescription": "Compare ranking wide joined rows with joining narrow winners back to events.",
+    "sql": "WITH ranked AS (\n  SELECT e.*, v.version, v.risk_score AS version_risk,\n         row_number() OVER (\n           PARTITION BY e.eventid ORDER BY v.version DESC\n         ) AS rn\n  FROM {table} e JOIN {versions} v ON e.eventid = v.eventid\n)\nSELECT {wide_fields}, version, version_risk, rn FROM ranked WHERE rn = 1",
+    "variants": {
+      "narrow": "WITH winners AS (\n  SELECT eventid, version, risk_score AS version_risk,\n         row_number() OVER (PARTITION BY eventid ORDER BY version DESC) AS rn\n  FROM {versions}\n), ranked AS (\n  SELECT e.*, v.version, v.version_risk, v.rn FROM {table} e JOIN winners v ON e.eventid = v.eventid\n  WHERE v.rn = 1\n)\nSELECT {wide_fields}, version, version_risk, rn FROM ranked"
+    }
+  },
+  {
+    "id": "Q81",
+    "name": "security-bursts",
+    "description": "Find bursts of risky traffic on critical machines.",
+    "feature": "security-bursts",
+    "featureDescription": "Follow two joins and minute aggregation with a five-minute range window.",
+    "sql": "WITH minutes AS (\n  SELECT e.cid, e.sid, date_trunc('minute', e.eventtime) AS minute_ts,\n         count(*) AS hits\n  FROM {table} e\n  JOIN {inventory} m ON e.cid = m.cid AND e.sid = m.sid\n  JOIN {enrichment} x ON e.eventid = x.eventid\n  WHERE e.eventtype = 'network_activity' AND m.is_critical\n    AND x.risk_score >= {risk_floor}\n  GROUP BY e.cid, e.sid, date_trunc('minute', e.eventtime)\n), bursts AS (\n  SELECT *, sum(hits) OVER (\n    PARTITION BY cid, sid ORDER BY minute_ts\n    RANGE BETWEEN INTERVAL 4 MINUTES PRECEDING AND CURRENT ROW\n  ) AS five_minute_hits\n  FROM minutes\n)\nSELECT cid, sid, minute_ts, five_minute_hits\nFROM bursts WHERE five_minute_hits >= {burst_floor}"
+  },
+  {
+    "id": "Q82",
+    "name": "scalar-bands",
+    "description": "Choose inbound or outbound averages by traffic band.",
+    "feature": "scalar-bands",
+    "featureDescription": "Compare 15, 30 and 60 scalar subqueries with conditional aggregates and test identical subquery reuse.",
+    "sql": "WITH traffic AS (\n  SELECT traffic__bytes AS b, traffic__bytes_in AS rx, traffic__bytes_out AS tx\n  FROM {table} WHERE eventtype = 'network_activity'\n)\nSELECT {scalar_bands}",
+    "panel": "traffic_bands",
+    "variants": {
+      "conditional": "WITH traffic AS (\n  SELECT traffic__bytes AS b, traffic__bytes_in AS rx, traffic__bytes_out AS tx\n  FROM {table} WHERE eventtype = 'network_activity'\n)\nSELECT {conditional_bands} FROM traffic",
+      "duplicate": "WITH traffic AS (\n  SELECT traffic__bytes AS b, traffic__bytes_in AS rx, traffic__bytes_out AS tx\n  FROM {table} WHERE eventtype = 'network_activity'\n)\nSELECT {duplicate_bands}"
+    }
+  },
+  {
+    "id": "Q83",
+    "name": "correlated-alternatives",
+    "description": "Find machines with launches and either DNS lookups or network contacts.",
+    "feature": "correlated-alternatives",
+    "featureDescription": "Compare disjunctive existence checks with a single existence predicate.",
+    "sql": "SELECT m.cid, m.sid\nFROM {inventory} m\nWHERE EXISTS (\n  SELECT 1 FROM {table} p WHERE p.cid = m.cid AND p.sid = m.sid\n    AND p.eventtype = 'process_activity' AND p.activity_id = 1\n) AND (\n  EXISTS (SELECT 1 FROM {table} d WHERE d.cid = m.cid AND d.sid = m.sid\n          AND d.eventtype = 'dns_activity')\n  OR EXISTS (SELECT 1 FROM {table} n WHERE n.cid = m.cid AND n.sid = m.sid\n             AND n.eventtype = 'network_activity')\n)",
+    "variants": {
+      "combined": "SELECT m.cid, m.sid\nFROM {inventory} m\nWHERE EXISTS (\n  SELECT 1 FROM {table} p WHERE p.cid = m.cid AND p.sid = m.sid\n    AND p.eventtype = 'process_activity' AND p.activity_id = 1\n) AND EXISTS (\n  SELECT 1 FROM {table} d WHERE d.cid = m.cid AND d.sid = m.sid\n    AND d.eventtype IN ('dns_activity','network_activity')\n)"
+    }
+  },
+  {
+    "id": "Q84",
+    "name": "rollup-ranking",
+    "description": "Rank network byte totals independently at each subtotal level.",
+    "feature": "rollup-ranking",
+    "featureDescription": "Test rank boundaries and grouping bits across four rollup levels.",
+    "sql": "WITH levels AS (\n  SELECT cid, sid, dst_endpoint__port AS port,\n         grouping_id(cid, sid, dst_endpoint__port) AS level_id,\n         sum(traffic__bytes) AS bytes_total\n  FROM {table} WHERE eventtype = 'network_activity'\n  GROUP BY ROLLUP (cid, sid, dst_endpoint__port)\n), ranked AS (\n  SELECT *, rank() OVER (\n    PARTITION BY level_id,\n      CASE WHEN level_id IN (0, 1) THEN cid END,\n      CASE WHEN level_id = 0 THEN sid END\n    ORDER BY bytes_total DESC\n  ) AS rnk FROM levels\n)\nSELECT * FROM ranked WHERE rnk <= 10"
+  },
+  {
+    "id": "Q85",
+    "name": "sparse-streams",
+    "description": "Align sparse running totals of lookups and contacts.",
+    "feature": "sparse-streams",
+    "featureDescription": "Compare full outer alignment and carry-forward windows with a grouped stream.",
+    "sql": "WITH dns AS (\n  SELECT cid, sid, date_trunc('minute', eventtime) AS minute_ts,\n         sum(count(*)) OVER (\n           PARTITION BY cid, sid ORDER BY date_trunc('minute', eventtime)\n           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n         ) AS lookups\n  FROM {table} WHERE eventtype = 'dns_activity'\n  GROUP BY cid, sid, date_trunc('minute', eventtime)\n), net AS (\n  SELECT cid, sid, date_trunc('minute', eventtime) AS minute_ts,\n         sum(count(*)) OVER (\n           PARTITION BY cid, sid ORDER BY date_trunc('minute', eventtime)\n           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n         ) AS contacts\n  FROM {table} WHERE eventtype = 'network_activity'\n  GROUP BY cid, sid, date_trunc('minute', eventtime)\n)\nSELECT cid, sid, minute_ts, max(lookups) OVER w AS dns_total,\n       max(contacts) OVER w AS network_total\nFROM dns FULL OUTER JOIN net USING (cid, sid, minute_ts)\nWINDOW w AS (PARTITION BY cid, sid ORDER BY minute_ts\n             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+    "variants": {
+      "combined": "WITH minutes AS (\n  SELECT cid, sid, date_trunc('minute', eventtime) AS minute_ts,\n         sum(CASE WHEN eventtype = 'dns_activity' THEN 1 END) AS d,\n         sum(CASE WHEN eventtype = 'network_activity' THEN 1 END) AS n\n  FROM {table} WHERE eventtype IN ('dns_activity', 'network_activity')\n  GROUP BY cid, sid, date_trunc('minute', eventtime)\n)\nSELECT cid, sid, minute_ts, sum(d) OVER w AS dns_total, sum(n) OVER w AS network_total\nFROM minutes WINDOW w AS (PARTITION BY cid, sid ORDER BY minute_ts\n                          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+    }
+  },
+  {
+    "id": "Q86",
+    "name": "mixed-six-way",
+    "description": "Count HTTP events and version rows by region, department and domain.",
+    "feature": "mixed-six-way",
+    "featureDescription": "Combine point-in-time matching, inner joins and optional enrichment.",
+    "sql": "SELECT m.region, h.department, d.domain, count(*) AS joined_rows,\n       count(DISTINCT e.eventid) AS events, sum(v.risk_score) AS version_risk\nFROM {table} e\nJOIN {inventory} m ON m.cid = e.cid AND m.sid = e.sid\nJOIN {history} h ON h.cid = e.cid AND h.sid = e.sid\n  AND e.eventtime >= h.valid_from AND e.eventtime < h.valid_until\nJOIN {domains} d ON d.domain = element_at(e.attributes, 'http_request.url.domain')\nLEFT JOIN {enrichment} x ON x.eventid = e.eventid AND x.risk_score >= 50\nLEFT JOIN {versions} v ON v.eventid = x.eventid\nWHERE e.eventtype = 'http_activity' AND m.is_critical\n  AND d.domain IN ({selected_domains})\nGROUP BY m.region, h.department, d.domain"
+  },
+  {
+    "id": "Q87",
+    "name": "numerical-ranks",
+    "description": "Rank machines by outbound share and by sample deviation.",
+    "feature": "numerical-ranks",
+    "featureDescription": "Use decimal division and two orderings with explicit null placement and three-place deviation rounding.",
+    "sql": "WITH metrics AS (\n  SELECT cid, sid,\n         cast(cast(sum(traffic__bytes_out) AS DECIMAL(28, 4))\n           / nullif(cast(sum(traffic__bytes) AS DECIMAL(28, 4)), 0) AS DECIMAL(20, 10)) AS out_share,\n         cast(stddev_samp(traffic__bytes) AS DECIMAL(24, 3)) AS variability\n  FROM {table} WHERE eventtype = 'network_activity'\n  GROUP BY cid, sid\n), ranked AS (\n  SELECT *,\n         rank() OVER (ORDER BY out_share DESC NULLS LAST) AS share_rank,\n         rank() OVER (ORDER BY variability DESC NULLS LAST) AS variability_rank\n  FROM metrics\n)\nSELECT * FROM ranked WHERE share_rank <= 10 OR variability_rank <= 10"
+  },
+  {
+    "id": "Q88",
+    "name": "large-skewed-join",
+    "description": "Route about a fifth of a wide event stream to one default lookup key and compare with unique keys.",
+    "feature": "skewed-shuffle-join",
+    "featureDescription": "Measure skew partition splitting and stragglers with equal inputs and outputs.",
+    "defaultCase": "uniform",
+    "sql": "WITH lookup_types AS (\n  SELECT eventid AS lookup_id,\n         CASE WHEN substring(eventid, 1, 2) < '33' THEN 'unknown' ELSE eventtype END AS resolved_type\n  FROM {table}\n  UNION ALL\n  SELECT 'unassigned', 'unknown'\n)\nSELECT e.eventid, e.cid, e.sid,\n       e.cloud__provider, e.cloud__region, e.metadata__log_name,\n       e.metadata__product__uid, e.metadata__reporter__name, e.device__interface_uid,\n       e.device__region, e.device__instance_uid, e.device__vendor_name,\n       e.device__container__image__uid, e.device__container__image__name, e.actor__process__cpid,\n       d.resolved_type\nFROM {table} e\nJOIN lookup_types d ON e.eventid = d.lookup_id",
+    "variants": {
+      "skewed": "WITH lookup_types AS (\n  SELECT eventid AS lookup_id,\n         CASE WHEN substring(eventid, 1, 2) < '33' THEN 'unknown' ELSE eventtype END AS resolved_type\n  FROM {table}\n  UNION ALL\n  SELECT 'unassigned', 'unknown'\n)\nSELECT e.eventid, e.cid, e.sid,\n       e.cloud__provider, e.cloud__region, e.metadata__log_name,\n       e.metadata__product__uid, e.metadata__reporter__name, e.device__interface_uid,\n       e.device__region, e.device__instance_uid, e.device__vendor_name,\n       e.device__container__image__uid, e.device__container__image__name, e.actor__process__cpid,\n       d.resolved_type\nFROM {table} e\nJOIN lookup_types d ON CASE WHEN substring(e.eventid, 1, 2) < '33' THEN 'unassigned' ELSE e.eventid END = d.lookup_id"
+    }
+  }
+]

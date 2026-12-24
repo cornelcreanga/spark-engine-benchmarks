@@ -34,6 +34,10 @@ final class Workload {
             List.of("file_activity", "http_activity", "network_activity", "process_activity");
 
     static ArrayNode registry() throws IOException {
+        return registry(false);
+    }
+
+    static ArrayNode registry(boolean extended) throws IOException {
         ArrayNode queries = JSON.createArrayNode();
         for (String file : List.of("queries.json", "analytics-v1.json")) {
             for (JsonNode row : read(Path.of("sql/select", file))) {
@@ -53,6 +57,8 @@ final class Workload {
                 queries.add(q);
             }
         }
+        if (extended)
+            queries.addAll((ArrayNode) read(Path.of("sql/select/analytics-extended.json")));
         return queries;
     }
 
@@ -111,19 +117,105 @@ final class Workload {
         return result;
     }
 
+    enum Dialect {
+        SPARK,
+        LAKESERVE,
+        TRINO,
+        FLINK;
+
+        String template(String id, String sql, String layout) {
+            return switch (this) {
+                case SPARK -> sql;
+                case LAKESERVE -> LakeserveSql.template(id, sql);
+                case TRINO -> TrinoSql.template(id, sql);
+                case FLINK -> FlinkSql.template(id, sql, layout);
+            };
+        }
+    }
+
+    // Existing exports contain the entire registry. Accept the exact prior definitions
+    // of these cases without editing the export or executing its historical SQL.
+    private static boolean priorJoin(JsonNode current, JsonNode exported) {
+        if (!"unhinted".equals(current.path("defaultCase").asText())) return false;
+        String id = current.required("id").asText();
+        String hint =
+                switch (id) {
+                    case "Q23" -> "/*+ BROADCAST(m) */ ";
+                    case "Q25", "Q32" -> "/*+ MERGE(e,x) */ ";
+                    case "Q26" -> "/*+ MERGE(x,p) */ ";
+                    default -> null;
+                };
+        if (hint == null) return false;
+        ObjectNode prior = current.deepCopy();
+        prior.remove("defaultCase");
+        String sql = current.required("sql").asText();
+        // Q26 has a SELECT in its CTE before the SELECT that had the hint.
+        int offset = sql.lastIndexOf("SELECT ") + "SELECT ".length();
+        prior.put("sql", sql.substring(0, offset) + hint + sql.substring(offset));
+        if (id.equals("Q25")) {
+            String description =
+                    "Aggregate enrichment risk by tenant and classification with a merge join.";
+            prior.put("description", description).put("featureDescription", description);
+        }
+        return prior.equals(exported);
+    }
+
+    private static boolean matchesRegistry(ArrayNode suite, JsonNode exported) {
+        if (suite.equals(exported)) return true;
+        if (!exported.isArray() || exported.size() != suite.size()) return false;
+        var oldQ54 =
+                object(
+                        "id", "Q54",
+                        "name", "unordered-limit",
+                        "description", "Return any 100 events for the same customer and projection as Q19.",
+                        "feature", "unordered-limit",
+                        "featureDescription",
+                                "Check how much input the scan can avoid when no ordering is required.",
+                        "sql",
+                                "SELECT eventtime,eventid,eventtype,severity_id FROM {table} WHERE cid={customer} LIMIT 100");
+        for (int i = 0; i < suite.size(); i++) {
+            JsonNode current = suite.get(i);
+            if (current.equals(exported.get(i)) || priorJoin(current, exported.get(i))) continue;
+            if (!current.path("id").asText().equals("Q54") || !oldQ54.equals(exported.get(i)))
+                return false;
+        }
+        return true;
+    }
+
     static ArrayNode load(
-            Path folder, JsonNode export, JsonNode tables, List<String> ids, boolean trino)
+            Path folder,
+            JsonNode export,
+            JsonNode tables,
+            List<String> ids,
+            String onlyCase,
+            Dialect dialect)
             throws Exception {
         byte[] raw = Files.readAllBytes(folder.resolve("parameters.json"));
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
         require(
                 digest.equals(export.required("parametersSha256").asText()),
                 "Exported parameters changed");
-        ArrayNode suite = registry();
-        require(
-                suite.equals(read(folder.resolve("query-suite.json"))),
-                "Registry changed since calibration");
-        return render(suite, (ObjectNode) JSON.readTree(raw), tables, ids, trino);
+        // The entire export determines the registry, even for a single-query replay.
+        boolean extended = false, skewJoin = false;
+        for (JsonNode id : export.at("/selection/ids")) {
+            if (id.asText().matches("Q(6[4-9]|7[0-9]|8[0-8])")) extended = true;
+            if (id.asText().equals("Q88")) skewJoin = true;
+        }
+        ArrayNode suite = registry(extended);
+        JsonNode saved = read(folder.resolve("query-suite.json"));
+        // Existing Q64–Q87 exports predate the optional final entry. Keep every
+        // original row checked and never add Q88 to their calibrated selection.
+        if (extended && !skewJoin && saved.size() == 87 && suite.size() == 88
+                && suite.at("/87/id").asText().equals("Q88")) suite.remove(87);
+        require(matchesRegistry(suite, saved), "Registry changed since calibration");
+        if (onlyCase != null) require(ids.size() == 1, "--case requires one query ID");
+        ArrayNode statements = render(suite, (ObjectNode) JSON.readTree(raw), tables, ids, dialect);
+        if (onlyCase == null) return statements;
+        ArrayNode selected = JSON.createArrayNode();
+        for (JsonNode statement : statements)
+            if (onlyCase.equals(statement.required("case").asText())) selected.add(statement);
+        require(!selected.isEmpty(), "Unknown or unavailable case for " + ids.get(0));
+        return selected;
     }
 
     static String literal(String text) {
@@ -136,7 +228,8 @@ final class Workload {
                 .replaceAll(m -> Matcher.quoteReplacement(values.required(m.group(1)).asText()));
     }
 
-    private static void http(ObjectNode p, String layout, boolean trino) {
+    private static void http(ObjectNode p, String layout, Dialect dialect) {
+        boolean trino = dialect == Dialect.TRINO;
         HTTP.forEach(
                 (name, path) -> {
                     String type =
@@ -166,7 +259,15 @@ final class Workload {
                         expr = "http." + name;
                     } else {
                         expr = "element_at(attributes,'" + path + "')";
-                        if (name.equals("categories") || name.equals("headers"))
+                        if (name.equals("categories") || name.equals("headers")) {
+                            if (dialect == Dialect.FLINK) {
+                                p.put(
+                                        name,
+                                        "JSON_QUERY("
+                                                + expr
+                                                + ", '$' RETURNING ARRAY<STRING> ERROR ON ERROR)");
+                                return;
+                            }
                             expr =
                                     trino
                                             ? "CAST(json_parse(" + expr + ") AS " + type + ")"
@@ -175,6 +276,7 @@ final class Workload {
                                                     + ",'"
                                                     + type
                                                     + "',map('mode','FAILFAST'))";
+                        }
                     }
                     p.put(name, expr);
                 });
@@ -185,7 +287,7 @@ final class Workload {
             ObjectNode params,
             JsonNode tables,
             List<String> ids,
-            boolean trino) {
+            Dialect dialect) {
         ObjectNode p = params.deepCopy();
         Map<String, String> pins = new HashMap<>();
         tables.fields()
@@ -199,6 +301,16 @@ final class Workload {
         // Keep payloads typed. Canonicalizing a MAP belongs to verification, except when
         // explicitly requested by a query such as Q51.
         p.put("attribute_payload", "attributes");
+        p.put(
+                "path_set",
+                dialect == Dialect.TRINO || dialect == Dialect.FLINK
+                        ? "array_agg(DISTINCT file__path) FILTER (WHERE file__path IS NOT NULL)"
+                        : "collect_set(file__path)");
+        p.put(
+                "path_list",
+                dialect == Dialect.TRINO || dialect == Dialect.FLINK
+                        ? "array_agg(file__path) FILTER (WHERE file__path IS NOT NULL)"
+                        : "collect_list(file__path)");
         p.put(
                 "wide_fields",
                 p.required("wide_fields")
@@ -216,7 +328,7 @@ final class Workload {
                 String layout = layoutNode.asText();
                 if (!tables.has(layout)) continue;
                 p.set("table", p.get(layout));
-                http(p, layout, trino);
+                http(p, layout, dialect);
                 String table =
                         switch (id) {
                             case "Q26" -> "enrichment";
@@ -224,9 +336,9 @@ final class Workload {
                             case "Q32" -> "aligned";
                             default -> layout;
                         };
-                for (var entry : cases(q, p, trino).entrySet()) {
+                for (var entry : cases(q, p, dialect, layout).entrySet()) {
                     String sql = entry.getValue();
-                    if (trino) sql = TrinoSql.translate(sql, pins);
+                    if (dialect == Dialect.TRINO) sql = TrinoSql.translate(sql, pins);
                     ObjectNode statement =
                             object("query", id, "table", table, "case", entry.getKey(), "sql", sql);
                     require(labels.add(label(statement)), "Duplicate case");
@@ -241,12 +353,28 @@ final class Workload {
         return result;
     }
 
-    private static Map<String, String> cases(JsonNode q, ObjectNode p, boolean trino) {
+    private static Map<String, String> cases(
+            JsonNode q, ObjectNode p, Dialect dialect, String layout) {
         String id = q.get("id").asText();
-        String template = q.required("sql").asText();
-        if (trino) template = TrinoSql.template(id, template);
+        String template = dialect.template(id, q.required("sql").asText(), layout);
         Map<String, String> cases = new LinkedHashMap<>();
-        if (id.equals("Q62")) {
+        if (q.has("panel")) {
+            for (JsonNode row : p.required(q.get("panel").asText())) {
+                ObjectNode values = p.deepCopy().setAll((ObjectNode) row);
+                String prefix = row.required("label").asText() + "-";
+                cases.put(prefix + "base", fill(template, values));
+                var variants = q.required("variants").fields();
+                while (variants.hasNext()) {
+                    var variant = variants.next();
+                    String name = variant.getKey();
+                    // These controls exercise Spark-specific operators or session switches.
+                    if (dialect == Dialect.TRINO && (name.equals("off") || name.equals("anti")))
+                        continue;
+                    String sql = variant.getValue().asText();
+                    cases.put(prefix + name, fill(dialect.template(id, sql, layout), values));
+                }
+            }
+        } else if (id.equals("Q62")) {
             for (String form : List.of("compact", "expanded"))
                 cases.put(
                         form,
@@ -287,10 +415,8 @@ final class Workload {
                                     cases.put(
                                             e.getKey(),
                                             fill(
-                                                    trino
-                                                            ? TrinoSql.template(
-                                                                    id, e.getValue().asText())
-                                                            : e.getValue().asText(),
+                                                    dialect.template(
+                                                            id, e.getValue().asText(), layout),
                                                     p)));
         }
         return cases;
@@ -298,7 +424,7 @@ final class Workload {
 
     private static void addSuffixes(
             Map<String, String> cases, String prefix, JsonNode q, String template, JsonNode p) {
-        cases.put(prefix + "base", fill(template, p));
+        cases.put(prefix + q.path("defaultCase").asText("base"), fill(template, p));
         q.path("suffixes")
                 .fields()
                 .forEachRemaining(

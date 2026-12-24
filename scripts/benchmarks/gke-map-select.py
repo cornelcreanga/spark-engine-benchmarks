@@ -26,7 +26,8 @@ def analytics_files(args):
     files = {name:(ROOT/'scripts/benchmarks'/name).read_text() for name in (
         'run-analytics-gke.py', 'analytics_tables.py', 'analytics_queries.py', 'analytics_suites.py',
         'analytics_diagnostics.py', 'analytics_timing.py', 'analytics_reference.py', 'analytics_scaled.py',
-        'analytics_pages.py', 'analytics_planning.py', 'cdc_model.py')}
+        'analytics_pages.py', 'analytics_planning.py', 'analytics_extended.py',
+        'analytics_extended_reference.py', 'cdc_model.py')}
     for profile in ('ocsf-analytics-v1', 'ocsf-analytics-s'):
         path = 'config/workloads/' + profile + '.properties'
         files[path] = (ROOT/path).read_text()

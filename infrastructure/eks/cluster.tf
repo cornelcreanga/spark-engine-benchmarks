@@ -89,11 +89,11 @@ resource "aws_launch_template" "node" {
   }
   tag_specifications {
     resource_type = "volume"
-    tags          = merge(var.tags, { Project = "spark-engine-benchmarks", Environment = var.environment, Test = var.test_name, ManagedBy = "terraform" })
+    tags          = merge(var.tags, { Project = "lakehouse-benchmarks", Environment = var.environment, Test = var.test_name, ManagedBy = "terraform" })
   }
   tag_specifications {
     resource_type = "instance"
-    tags          = merge(var.tags, { Name = local.name, Project = "spark-engine-benchmarks", Environment = var.environment, Test = var.test_name, ManagedBy = "terraform" })
+    tags          = merge(var.tags, { Name = local.name, Project = "lakehouse-benchmarks", Environment = var.environment, Test = var.test_name, ManagedBy = "terraform" })
   }
 }
 # CNI must be installed with its own IRSA role before workers bootstrap.

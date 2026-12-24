@@ -57,9 +57,11 @@ The historical default, `dataset.ocsf.fieldPresenceMode=row-random` (also used w
 unset), makes optional/recommended presence decisions for each row. It is useful
 as a schema-variability stress test, not a measured production field distribution.
 
-The Minikube SELECT workload selects `template-v1`. The single synthetic producer
-(`spark-engine-benchmarks`) has a fixed field-selection template per OCSF class and
-activity, seeded by `dataset.seed`. The optional/recommended probabilities above
+The Minikube SELECT workload uses `template-v1`. Lakehouse Benchmarks keeps
+the original synthetic producer ID `spark-engine-benchmarks` and template seed
+so the same configuration continues to generate the same events after the rename.
+The producer has a fixed field-selection template per OCSF class and activity,
+seeded by `dataset.seed`. The optional/recommended probabilities above
 select the template's fields once, rather than resampling them for every event.
 Required fields remain present whenever their parent exists. The same policy
 applies recursively to generated objects and arrays of objects.
@@ -136,7 +138,9 @@ Parent fan-out and per-machine vocabularies only match a profile at realistic de
 `verifyCalibrated` checks session structure, linkage, determinism, and mixes against a synthetic
 profile in `dataset-generator/src/test/resources/calibration/`.
 
-## Compaction and repeatability
+## Lake Maintenance
+
+### Compaction and repeatability
 
 Defaults preserve the requested 512 MiB target, 3 minimum input files, 10 GiB file-group limit, 100 concurrent rewrites, partial progress enabled, and at most 10 partial commits. The default sort order is `eventtype ASC, cid ASC, sid ASC`. Customer-only partitioning adds `eventtime ASC` as the fourth sort key. Generation retains a small-file baseline for the subsequent sort rewrite.
 
@@ -149,6 +153,8 @@ before attempting a concurrent restore. The normal compaction workflow uses
 `set_current_snapshot` and retains the original files.
 
 The measured interval covers the rewrite procedure and commits. It excludes scheduling, Spark startup, snapshot restoration, checksum queries, and metadata queries. Content checks compare row count and two order-independent hash sums covering every column, with canonical map ordering. These are probabilistic fingerprints, not exhaustive row comparisons. Failed groups reported by partial progress fail the run.
+
+## Lake Interop
 
 With `validation.enabled=true`, the runner checks output before restoration,
 outside the timed interval. The first two checks run in the control job.

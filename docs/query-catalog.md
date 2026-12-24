@@ -1,12 +1,48 @@
 # Lake analytics query catalog
 
-**63 query IDs · 129 standard cases · 52 additional diagnostic cases**
+**63 default queries · 129 standard cases · 52 additional diagnostic cases · [25 opt-in queries](#opt-in-query-cases)**
 
 Use this guide to choose a workload, understand its result and decide what
-evidence would support an optimization claim. Each entry explains the
+evidence would support an optimization claim. Each standard entry explains the
 optimization, an efficient plan and what the closest query changes. It also
 includes three review questions, a measured example and the SQL template.
 Query IDs stay fixed when the filter, projection or storage layout changes.
+
+## Opt-in query cases
+
+Select [these suites](local-analytics.md#opt-in-queries) or individual IDs
+with `--query-ids`. The [registry](../sql/select/analytics-extended.json) defines
+the executable SQL. The [design notes](select-benchmark-proposals.md#proposed-analytics-queries)
+include example SQL and further experiments. Case counts below use the
+10,000-event fixture with both customer buckets and all four event layouts.
+
+| ID | Cases | What to compare |
+|---|---:|---|
+| Q64 | 2 | Latest ten events per machine versus full row numbering. Break equal timestamps by event ID. |
+| Q65 | 2 | Top ten destination ranks versus all ranks. Keep ties at the cutoff. |
+| Q66 | 6 | Dynamic pruning on and off versus a literal filter for each cohort. Inspect buckets read. |
+| Q67 | 4 | Runtime Bloom filtering on and off at two enrichment selectivities. |
+| Q68 | 2 | Group file events by machine, then include the path. Measure aggregate state. |
+| Q69 | 1 | All DNS and contact pairs within five seconds on a machine. Exclude the upper endpoint. |
+| Q70 | 9 | Compare `NOT IN`, `NOT EXISTS` and anti joins with null, non-null and empty builds. |
+| Q71 | 4 | Reverse inventory and enrichment selectivity and vary the written join order. Inspect the physical order. |
+| Q72 | 1 | Number sessions with lag and a running sum. A gap of exactly 30 seconds stays in the session. |
+| Q73 | 2 | Contact pairs per machine-minute versus the grouped `n*(n-1)/2` calculation. |
+| Q74 | 4 | Three distinct aggregates together and individually. Check null paths. |
+| Q75 | 8 | Literal lists versus semi joins for three list sizes and one higher hit rate. |
+| Q76 | 2 | Collect unique paths and duplicate-preserving lists by customer. |
+| Q77 | 4 | Expand categories alone or with HTTP headers on MAP and NESTED. |
+| Q78 | 2 | JSON paths versus a typed first-header lookup. Compare names and total value lengths. |
+| Q79 | 2 | Exact and approximate HTTP latency at p50 and p95. |
+| Q80 | 2 | Rank wide event rows versus joining back the winning enrichment version. |
+| Q81 | 1 | Join inventory and risk scores, group by minute and detect five-minute bursts. |
+| Q82 | 9 | Compare 15, 30 and 60 scalar subqueries with conditional aggregates and repeated counts. |
+| Q83 | 2 | Combine correlated existence tests with OR or one membership filter. |
+| Q84 | 1 | Rank destinations within a rollup while keeping subtotal levels separate. |
+| Q85 | 2 | Carry forward sparse DNS and contact totals versus a combined minute stream. |
+| Q86 | 1 | Join six tables with time bounds, optional enrichment and multiple versions. |
+| Q87 | 1 | Rank outbound share and sample deviation separately. Round to ten and three decimal places respectively before ranking. |
+| [Q88](local-comparison.md#q88-large-skewed-join) | 2 | Join a wide event payload using unique keys or route 51 of 256 UUID prefixes to one fallback key. Check shuffle splits, longest task and spill. |
 
 ## Find a query
 
@@ -19,7 +55,7 @@ Query IDs stay fixed when the filter, projection or storage layout changes.
 | [Complex data](#complex-data) | [Q35](#q35-http-leaf-and-nested-field-pruning) · [Q36](#q36-http-domain-filter) · [Q37](#q37-category-membership) · [Q38](#q38-filter-and-transform-header-arrays) · [Q39](#q39-expand-and-group-http-headers) · [Q40](#q40-reduce-headers-inside-each-event) · [Q41](#q41-group-by-domain-and-user-agent) · [Q42](#q42-selective-http-payload-retrieval) · [Q43](#q43-join-expanded-headers-to-known-domains) · [Q44](#q44-domains-with-the-most-distinct-urls) |
 | [Ordering and set operations](#ordering-and-set-operations) | [Q45](#q45-network-byte-totals) · [Q46](#q46-global-event-ordering) · [Q47](#q47-deduplicate-overlapping-event-sets) · [Q48](#q48-http-latency-above-each-customers-average) |
 | [Parquet page indexes](#parquet-page-indexes) | [Q49](#q49-file-activity-for-one-busy-machine) · [Q50](#q50-narrow-time-interval-on-the-same-machine) · [Q51](#q51-full-map-for-the-time-interval) · [Q52](#q52-equal-selectivity-on-unsorted-ids) · [Q53](#q53-disjoint-machine-ids) |
-| [Limits and watchlists](#limits-and-watchlists) | [Q54](#q54-any-100-events-for-a-customer) · [Q55](#q55-large-domain-watchlists) |
+| [Limits and watchlists](#limits-and-watchlists) | [Q54](#q54-any-100-sparse-events) · [Q55](#q55-large-domain-watchlists) |
 | [Common table expressions](#common-table-expressions) | [Q56](#q56-cte-reuse-and-materialization) |
 | [Predicates, windows and reconciliation](#predicates-windows-and-reconciliation) | [Q57](#q57-overlapping-predicates-and-nulls) · [Q58](#q58-sharing-window-sorts) · [Q59](#q59-running-traffic-totals-under-skew) · [Q60](#q60-full-outer-machine-reconciliation) · [Q61](#q61-intersection-and-difference) |
 | [Large SQL and many-branch unions](#large-sql-and-many-branch-unions) | [Q62](#q62-expanded-risk-policies) · [Q63](#q63-many-branch-union-all) |
@@ -37,7 +73,7 @@ Query IDs stay fixed when the filter, projection or storage layout changes.
 | What does adding a DNS branch cost? | [Q04](#q04-process-launches-with-network-activity) and [Q14](#q14-launch-dns-and-network-correlation) | Compare the shared identity keys and network counts. [Q14](#q14-launch-dns-and-network-correlation) also tightens the time window. |
 | How does exact distinct aggregation change the plan? | [Q01](#q01-event-counts-by-minute), [Q03](#q03-machines-contacting-each-destination) and [Q20](#q20-two-exact-distinct-counts) | Inspect the grouping and exchange keys. Input scope and group counts vary, so these are different workloads. |
 | Are two IN predicates testing the same work? | [Q53](#q53-disjoint-machine-ids) and [Q55](#q55-large-domain-watchlists) | For [Q53](#q53-disjoint-machine-ids) toggle the page index on the same scan. For [Q55](#q55-large-domain-watchlists) vary list size within a layout and keep the hits fixed. |
-| Can the reader stop after finding enough rows? | [Q54](#q54-any-100-events-for-a-customer) and [Q19](#q19-latest-events-for-a-customer) | Use their four-field cases with the same customer and limit. Only Q19 requires the latest events. |
+| Can the reader stop after finding enough rows? | [Q54](#q54-any-100-sparse-events) and [Q19](#q19-latest-events-for-a-customer) | Q54 accepts any 100 sparse matches. Q19 needs the latest 100 events for one customer. |
 | How much does a long literal list cost? | [Q55](#q55-large-domain-watchlists) at three list sizes | Keep the ten matching domains fixed. Compare sizes within each layout before comparing layouts. |
 | Does the reader avoid fetching rejected payloads? | [Q09](#q09-selective-count-without-a-payload) and [Q10](#q10-payloads-for-the-selective-count), then [Q15](#q15-absent-event-with-a-wide-payload) | First use the same predicate. Treat the absent ID as a separate test. |
 | How expensive is a wider row? | [Q07](#q07-wide-customer-read), [Q18](#q18-projection-width) and [Q19](#q19-latest-events-for-a-customer) | Compare widths inside each fixed row set. Use identical ordered winners for Top N. |
@@ -878,11 +914,11 @@ Return the 100 latest events for the customer of the busiest machine. The base c
 
 **Efficient plan** — Look for `TakeOrderedAndProject` or a comparable bounded merge on descending time and ascending ID. Compare the wide and key-only cases for evidence of early payload reads. A bounded candidate set can still require scanning every qualifying event.
 
-**Why this query** — [Q54](#q54-any-100-events-for-a-customer) can stop after any 100 matches. Q19 must rule out newer events elsewhere. [Q46](#q46-global-event-ordering) orders every output row across all customers.
+**Why this query** — [Q54](#q54-any-100-sparse-events) can stop after any 100 matches. Q19 must rule out newer events elsewhere. [Q46](#q46-global-event-ordering) orders every output row across all customers.
 
 **What are we looking for?**
 
-- **Can the engine choose the latest 100 using a bounded Top N operator?** Check whether each task keeps a bounded candidate list before the final merge. Compare the files read with [Q54](#q54-any-100-events-for-a-customer), which can stop after any 100 matches.
+- **Can the engine choose the latest 100 using a bounded Top N operator?** Check whether each task keeps a bounded candidate list before the final merge. Compare the files read with [Q54](#q54-any-100-sparse-events), which can stop after any 100 matches.
 - **When is the wide payload fetched?** Compare pages containing the winning IDs with pages touched by the wide scan. A bounded sort can still receive fully materialized rows.
 - **Do the two-field, four-field and full projections return the same ordered IDs?** Check descending timestamps with ascending IDs on ties. Different projections need separate fingerprints.
 
@@ -1042,15 +1078,15 @@ LIMIT 100;
 
 ## Joins and aggregations
 
-The [join tables](local-analytics.md#4-add-independent-join-inputs) include the complete fleet, department history, event enrichment and version history. Check the executed plan for each hint. A broadcast or merge hint expresses the requested strategy.
+The [join tables](local-analytics.md#4-add-independent-join-inputs) include the complete fleet, department history, event enrichment and version history. Join selection is unhinted. Inspect the executed plan to see which strategy each engine chose. The earlier local examples for Q23, Q25, Q26 and Q32 used explicit join hints.
 
 ### Q23 Events by inventory department
 
-`smoke` · `core` · `distributed` · 1 standard case
+`smoke` · `core` · `distributed` · 1 standard case · `unhinted`
 
 Join every event to the machine inventory by customer and machine, then count events by department and type.
 
-**Purpose** — Test a fact-to-dimension join with an explicit request to broadcast the inventory.
+**Purpose** — Test whether the engine recognizes that the full machine inventory is small enough to broadcast.
 
 **Optimization under test** — Broadcasting a small dimension to avoid redistributing the event table on machine keys.
 
@@ -1060,17 +1096,17 @@ Join every event to the machine inventory by customer and machine, then count ev
 
 **What are we looking for?**
 
-- **Did Spark broadcast the inventory?** Check for `BroadcastHashJoin` and confirm that the build side contains machine records. A SQL hint alone cannot confirm the strategy.
+- **Did Spark broadcast the inventory?** Check for `BroadcastHashJoin` and confirm that the build side contains machine records. Compare the initial and final join strategies.
 - **What still moves across the cluster?** Look for an exchange after the join for the department and event-type totals. Separate that shuffle from the cost of broadcasting the inventory.
 - **Does each event find exactly one machine?** The sum of the output counts should recover every event. Missing keys reduce that sum and duplicate inventory rows inflate it.
 
-**Local example** — Spark broadcast the 128-row inventory and returned 163 department/type groups. It still wrote 4,347 shuffle bytes for aggregation.
+**Earlier hinted example** — Spark broadcast the 128-row inventory and returned 163 department/type groups. It still wrote 4,347 shuffle bytes for aggregation.
 
 <details>
 <summary>SQL template</summary>
 
 ```sql
-SELECT /*+ BROADCAST(m) */ m.department, e.eventtype, count(*) n
+SELECT m.department, e.eventtype, count(*) n
 FROM {table} e
 JOIN {inventory} m
   ON e.cid = m.cid
@@ -1127,15 +1163,15 @@ GROUP BY e.eventtype;
 
 ### Q25 Event enrichment by ID
 
-`smoke` · `core` · `distributed` · 1 standard case
+`smoke` · `core` · `distributed` · 1 standard case · `unhinted`
 
 Join events to the independently stored enrichment rows by event ID. Return counts and summed risk by customer and classification.
 
 **Purpose** — Establish the cost of a large join when the event table is organized by customer and the enrichment table by event ID.
 
-**Optimization under test** — Repartitioning for a large equijoin between differently organized tables. The merge hint makes the movement and ordering of join keys visible.
+**Optimization under test** — Repartitioning for a large equijoin between differently organized tables. Inspect the chosen join strategy and the movement of join keys.
 
-**Efficient plan** — Project only needed columns, repartition by `eventid` where necessary, sort each side locally and merge. Count join exchanges separately from the later exchange for customer and classification totals.
+**Efficient plan** — Project only needed columns, repartition by `eventid` where necessary and check whether Spark chose a sort-merge or hash join. Count join exchanges separately from the later exchange for customer and classification totals.
 
 **Why this query** — [Q32](#q32-join-with-aligned-event-id-buckets) repeats the same calculation with compatible event-ID buckets. Identical results make this pair useful for measuring the shuffle saved and any additional scan cost.
 
@@ -1145,13 +1181,13 @@ Join events to the independently stored enrichment rows by event ID. Return coun
 - **Which shuffle belongs to the join?** Separate event-ID exchanges from the final exchange by customer and classification. Use [Q32](#q32-join-with-aligned-event-id-buckets) as the aligned control.
 - **Are risk sums and group counts preserved?** Only enriched events should contribute. With one enrichment row per ID, the total matched count should equal the enrichment population.
 
-**Local example** — Spark used a sort-merge join, with two event-ID exchanges and one final aggregation exchange. Q25 and [Q32](#q32-join-with-aligned-event-id-buckets) returned identical results for 665 groups.
+**Earlier hinted example** — Spark used a sort-merge join, with two event-ID exchanges and one final aggregation exchange. Q25 and [Q32](#q32-join-with-aligned-event-id-buckets) returned identical results for 665 groups.
 
 <details>
 <summary>SQL template</summary>
 
 ```sql
-SELECT /*+ MERGE(e,x) */ e.cid, x.classification, count(*) n, sum(x.risk_score) risk
+SELECT e.cid, x.classification, count(*) n, sum(x.risk_score) risk
 FROM {table} e
 JOIN {enrichment} x
   ON e.eventid = x.eventid
@@ -1162,7 +1198,7 @@ GROUP BY e.cid, x.classification;
 
 ### Q26 Skewed classification join
 
-`core` · `distributed` · 1 standard case
+`core` · `distributed` · 1 standard case · `unhinted`
 
 Compute the maximum risk per classification, join it back to every enrichment row and sum each row's distance from that maximum.
 
@@ -1170,7 +1206,7 @@ Compute the maximum risk per classification, join it back to every enrichment ro
 
 **Optimization under test** — Handling a hot join key. A single frequent classification can concentrate most of the work in one partition even when the other input has few rows.
 
-**Efficient plan** — Compute one maximum per classification before joining. With the merge hint, inspect repartitioning by classification, the largest task and spill. If skew splitting is enabled elsewhere, check whether it reduces the longest task while preserving counts.
+**Efficient plan** — Compute one maximum per classification before joining. Check whether the engine broadcasts that small result or shuffles both sides on the hot key. Inspect the slowest task and spill. If the plan uses a shuffled join, check for skew splits. A broadcast can avoid a skewed join without exercising split handling.
 
 **Why this query** — [Q25](#q25-event-enrichment-by-id) joins on high-cardinality event IDs. Q26 deliberately concentrates rows on a few keys. A small final result can hide a severely imbalanced join.
 
@@ -1180,7 +1216,7 @@ Compute the maximum risk per classification, join it back to every enrichment ro
 - **Does the join send most records to a single task?** Check partition sizes, the slowest task and spill where those metrics are available. Aggregate elapsed time can hide imbalance.
 - **Is there one peak row per class?** Counts should sum to all enrichment rows. Each risk gap must be nonnegative and equal zero for a row at its class maximum.
 
-**Local example** — The common classification accounted for 6,442 of 8,010 enrichment rows, about 80%. Spark repartitioned both inputs by classification and reported zero disk spill. This run cannot establish the slowest partition's cost.
+**Earlier hinted example** — The common classification accounted for 6,442 of 8,010 enrichment rows, about 80%. Spark repartitioned both inputs by classification and reported zero disk spill. This run cannot establish the slowest partition's cost.
 
 <details>
 <summary>SQL template</summary>
@@ -1191,7 +1227,7 @@ WITH peaks AS (
   FROM {enrichment}
   GROUP BY classification
 )
-SELECT /*+ MERGE(x,p) */ x.classification, count(*) n, sum(p.peak-x.risk_score) gap
+SELECT x.classification, count(*) n, sum(p.peak-x.risk_score) gap
 FROM {enrichment} x
 JOIN peaks p
   ON x.classification = p.classification
@@ -1399,7 +1435,7 @@ GROUP BY m.department, x.classification;
 
 ### Q32 Join with aligned event-ID buckets
 
-`core` · `distributed` · 1 standard case
+`core` · `distributed` · 1 standard case · `unhinted`
 
 Repeat [Q25](#q25-event-enrichment-by-id) using the flat event table whose event-ID buckets align with the enrichment table.
 
@@ -1417,7 +1453,7 @@ Repeat [Q25](#q25-event-enrichment-by-id) using the flat event table whose event
 - **Does less shuffling reduce total work?** Check read bytes as well as shuffle bytes. The flat table changes physical width and file organization, so timing alone cannot isolate bucket alignment.
 - **Are all matched rows preserved?** Compare the complete [Q25](#q25-event-enrichment-by-id) and Q32 fingerprints, including risk sums. A join that loses rows could also appear cheaper.
 
-**Local example** — Both plans used sort-merge joins. Q32 eliminated the two event-ID exchanges, while the exchange for final aggregation remained. The aligned plan wrote fewer shuffle bytes but read more Parquet bytes.
+**Earlier hinted example** — Both plans used sort-merge joins. Q32 eliminated the two event-ID exchanges, while the exchange for final aggregation remained. The aligned plan wrote fewer shuffle bytes but read more Parquet bytes.
 
 | Measure | [Q25](#q25-event-enrichment-by-id) customer buckets | Q32 aligned buckets |
 |---|---:|---:|
@@ -1430,7 +1466,7 @@ Repeat [Q25](#q25-event-enrichment-by-id) using the flat event table whose event
 <summary>SQL template</summary>
 
 ```sql
-SELECT /*+ MERGE(e,x) */ e.cid, x.classification, count(*) n, sum(x.risk_score) risk
+SELECT e.cid, x.classification, count(*) n, sum(x.risk_score) risk
 FROM {aligned} e
 JOIN {enrichment} x
   ON e.eventid = x.eventid
@@ -1947,7 +1983,7 @@ Return event time, ID, customer and machine for every event, ordered by time and
 
 **Efficient plan** — Project the four required fields, distribute nonoverlapping ranges of time and ID, then sort each range. Check order across partition boundaries, shuffle volume, memory and disk spill as the input grows.
 
-**Why this query** — [Q19](#q19-latest-events-for-a-customer) can discard all but the latest 100 candidates. [Q54](#q54-any-100-events-for-a-customer) can stop at any 100 matches. Q46 must consume every event in global order, which makes it a distributed stress test.
+**Why this query** — [Q19](#q19-latest-events-for-a-customer) can discard all but the latest 100 candidates. [Q54](#q54-any-100-sparse-events) can stop at any 100 matches. Q46 must consume every event in global order, which makes it a distributed stress test.
 
 **What are we looking for?**
 
@@ -2254,32 +2290,33 @@ WHERE eventtype = 'file_activity'
 
 ## Limits and watchlists
 
-### Q54 Any 100 events for a customer
+### Q54 Any 100 sparse events
 
-`core` · 1 standard case
+`core` · 1 standard case · `sparse`
 
-Show a preview of one customer's events. Any 100 qualifying events are valid, in any order.
+Return any 100 events whose ID ends in `0000` or `0001`, across all customers.
+For uniformly distributed hexadecimal suffixes about one event in 32,768
+qualifies. The suffixes stay fixed across datasets. A small fixture can have
+fewer than 100 matches, including none.
 
-**Purpose** — Measure the work needed for an interactive preview when the caller accepts any matching events.
+**Purpose** — Measure how much input an engine reads to find 100 scattered matches.
 
-**Optimization under test** — Early termination of a filtered scan. Once enough rows qualify, the engine can stop requesting more input.
+**Optimization under test** — Early termination of a filtered scan. The suffix
+filter is independent of the customer buckets and sort keys.
 
-**Efficient plan** — Look for a terminal limit such as Spark's `CollectLimit` directly above the filtered projection, with no sort. Check how many files and bytes the timed action actually requested. Parallel read-ahead may still touch extra files.
+**Efficient plan** — Look for a terminal limit such as Spark's `CollectLimit`
+above the filtered projection, with no sort. Check how much input the timed
+action actually requested. Parallel readers can scan ahead.
 
-**Why this query** — [Q19](#q19-latest-events-for-a-customer) uses the same customer, projection and limit but must identify the latest events. Q54 permits any qualifying subset, so validation checks membership and cardinality on the rows returned.
+**Why this query** — [Q19](#q19-latest-events-for-a-customer) must find the
+latest events for one customer. Q54 can stop at any 100 matches. The predicates
+also differ, so the timing gap alone cannot isolate the cost of ordering.
 
 **What are we looking for?**
 
-- **How much input did the limit save?** Look for `CollectLimit` and compare the files and stream bytes with Q19. A limit can cap the result even when every file was read.
-- **Can tasks finish early?** Check whether enough matches occur in the first files opened. Prefetching, parallel scans and sparse matches can reduce the savings. A low row count by itself says little about I/O.
-- **Is this a valid preview?** Check exactly `min(100, eligible rows)` distinct event IDs and all four values against the customer's rows in the pinned snapshot. Use the rows from the timed action. Another run may legally choose a different subset.
-
-**Local example** — Of 2,524 qualifying events, Spark returned 100 after touching one file. Q19 used `TakeOrderedAndProject` and touched three. Both runs of each query produced the same read totals.
-
-| Customer preview | Returned rows | Files touched | Local stream bytes |
-|---|---:|---:|---:|
-| Q54 any matches | 100 | 1 | 115,999 |
-| Q19 latest matches | 100 | 3 | 361,693 |
+- **Did the scan stop early?** Compare files opened, tasks or splits started and physical input bytes against a full scan. An engine can return 100 rows even if it reads every file.
+- **How widely are matches spread?** On the 32,828,125-row M snapshot, 950 events qualified across 202 of 205 files. No file held more than 11 matches.
+- **Is the subset valid?** Check exactly `min(100, eligible rows)` distinct event IDs and all four projected values against qualifying events in the pinned snapshot. Use the rows returned by the timed action. Another run may choose a different subset.
 
 <details>
 <summary>SQL template</summary>
@@ -2287,7 +2324,7 @@ Show a preview of one customer's events. Any 100 qualifying events are valid, in
 ```sql
 SELECT eventtime, eventid, eventtype, severity_id
 FROM {table}
-WHERE cid = {customer}
+WHERE eventid LIKE '%0000' OR eventid LIKE '%0001'
 LIMIT 100;
 ```
 

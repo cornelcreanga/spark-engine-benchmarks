@@ -135,15 +135,19 @@ Spark process. Its ranges cover local Parquet streams in a single JVM.
 
 The [local comparison](local-comparison.md) reads calibrated
 parameters exported by the analytics launcher. It renders SQL for the retained
-snapshots and uses the same sampling policy for Spark, Comet, Gluten/Velox, Quanton and
-Trino. Preparation runs in Docker. All measurements use one dedicated
+snapshots and uses the same sampling policy for Spark, Comet, Gluten/Velox, Quanton,
+Trino, [Flink SQL](flink-comparison.md) and [distributed Lakeserve](lakeserve-comparison.md).
+Preparation runs in Docker. All measurements use one dedicated
 Minikube node and the same read-only warehouse mount. Kubeflow manages
 the Spark jobs, with the Quanton operator creating its Spark child.
 The Java Spark drivers return partition counts from the executed query.
 Trino runs a coordinator, one worker and a separate Java client pod that serves
 the read-only REST catalog. The client uses the input position count of the
-Trino `ExplainAnalyzeOperator`. The host runs the Java planner, sampler and
-report writer. This path skips result verification.
+Trino `ExplainAnalyzeOperator`. The isolated `flink-sql` module runs a batch
+JobManager, one TaskManager and a Java client using the Iceberg Hadoop catalog.
+Lakeserve runs a separate coordinator and multiple Rust workers on the shared
+warehouse. Its Java client checks the executed plans for multi-worker placement.
+The host runs the Java planner, sampler and report writer. This path skips result verification.
 
 ## Standalone Parquet writer benchmark
 
